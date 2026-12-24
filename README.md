@@ -13,7 +13,9 @@ compile → apply** (Roslyn C# method compilation against a generated type stub,
 atomic DLL replace with backups + append-only patch journal + guarded revert, patch history UI) and **decompiled
 ↔ live memory links** (link a watched address to a method; saved tables keep the link; jump Watchlist → Decompiler).
 Scanner usability: writable-only scans, per-hit region labels, live Refresh values with changed-row highlighting, quick
-refine buttons, refine undo history, and prefilled exact values. M5+ (native decompiler/patch) remain planned.
+refine buttons, refine undo history, prefilled exact values, and a cleaner process picker (likely games sorted to the
+top, executable display names for Unity/truncated comms, Steam/Proton launcher helpers hidden by default).
+M5+ (native decompiler/patch) remain planned.
 
 ## What is in this repo
 
@@ -47,13 +49,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.4.1`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.4.2`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.4.1 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.4.2 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -142,7 +144,7 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 
 | Method | Purpose |
 |---|---|
-| `scanner.processes` | list local Linux processes (`{pid, name}`) |
+| `scanner.processes` | list local Linux processes (`{pid, name, cmdline, executable, displayName, kind}`; `kind` = `game`/`launcher`/`process`) |
 | `scanner.attach` | open `/proc/<pid>/maps`; return region/size summary |
 | `scanner.scan` | start a scan (`pid`, `valueType`, `value`, `maxResults`, `operationId?`, `scope?` = `WritableOnly`/`AllReadable`) |
 | `scanner.refine` | refine a session (`sessionId`, `compare`, optional `value` for exact) |
@@ -179,19 +181,24 @@ snapshots are binary `GBS1` files with CRC32 validation under `.../snapshots/` (
 Snapshots/diff require a numeric scan session and read the live value of each hit at save time. Pointer scan checks
 8-byte aligned words in writable readable regions (depth 1–8, maxResults ≤ 500, cancellable; progress kind `pointer`).
 
-**M2.1 scanner usability (v0.4.1):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
+**M2.1 scanner usability (v0.4.1/v0.4.2):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
 values; `AllReadable` for read-only strings/patterns) and every hit carries a `region` label from `/proc/<pid>/maps`.
 `scanner.refreshValues` re-reads live values for numeric hits, updates their stored baseline, and reports
 `changedCount`/`unreadableCount`; the UI highlights changed rows and feeds directly into a Changed/Increased/Decreased
 refine. `scanner.refine` records up to 20 history steps and `scanner.undoRefine` restores the previous hit list/baseline
 and exact value. The UI adds quick refine buttons (Changed/Unchanged/Increased/Decreased), exact-value prefilling, and
-step-by-step guidance. Refresh/undo physically read/restore scan state only; they never write game memory.
+step-by-step guidance. Process discovery now resolves argv[0] (`executable`), gives a friendlier `displayName`
+(Unity's comm `Unity Main Thre` displays as `Go Next.x86_64`), classifies Steam/Proton wrapper processes as
+`launcher` (`reaper`, `srt-bwrap`, `pv-adverb`, `steam-runtime-*`, shell wrappers) versus likely `game`
+(`/steamapps/common/` paths, Unity processes), hides launcher helpers by default with a toggle, and auto-selects the
+first visible match when filtering. Refresh/undo physically read/restore scan state only; they never write game
+memory.
 
 ## Tests / checks
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 21 engine tests + 13 backend handler tests = 34
+dotnet test GameBench.slnx             # 21 engine tests + 15 backend handler tests = 36
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh

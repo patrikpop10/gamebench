@@ -25,11 +25,13 @@ public class ScannerHandlerTests
         JsonObject processes = OkData("scanner.processes");
         JsonArray processArray = processes["processes"]!.AsArray();
         Assert.Contains(processArray, node => node?["pid"]?.GetValue<int>() == fixture.Pid);
-        Assert.Contains(
-            processArray,
-            node =>
-                node?["pid"]?.GetValue<int>() == fixture.Pid &&
-                node?["cmdline"]?.GetValue<string>().Contains("GameBench.ScanFixture", StringComparison.Ordinal) == true);
+        JsonNode? fixtureNode = processArray.FirstOrDefault(
+            node => node?["pid"]?.GetValue<int>() == fixture.Pid);
+        Assert.NotNull(fixtureNode);
+        Assert.Contains("GameBench.ScanFixture", fixtureNode!["cmdline"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("dotnet", fixtureNode["displayName"]!.GetValue<string>());
+        Assert.Equal("process", fixtureNode["kind"]!.GetValue<string>());
+        Assert.Contains("dotnet", fixtureNode["executable"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
 
         JsonObject attached = OkData("scanner.attach", new JsonObject { ["pid"] = fixture.Pid });
         Assert.Equal(fixture.Pid, attached["pid"]!.GetValue<int>());

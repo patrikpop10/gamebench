@@ -38,6 +38,9 @@ export interface ScannerProcess {
   pid: number;
   name: string;
   cmdline: string;
+  executable?: string;
+  displayName?: string;
+  kind?: "game" | "launcher" | "process";
 }
 
 export interface ScannerProcessSummary {

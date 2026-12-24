@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   call,
   onEvent,
@@ -45,6 +45,7 @@ const COMPARE_MODES: ScannerCompare[] = [
 
 const processes = ref<ScannerProcess[]>([]);
 const processFilter = ref("");
+const showLaunchers = ref(false);
 const selectedPid = ref<number | null>(null);
 const attachBusy = ref(false);
 const attachError = ref("");
@@ -105,16 +106,58 @@ function shorten(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
-const filteredProcesses = computed(() => {
+const matchingProcesses = computed(() => {
   const query = processFilter.value.trim().toLowerCase();
   if (!query) return processes.value;
   return processes.value.filter(
     (p) =>
       p.name.toLowerCase().includes(query) ||
+      (p.displayName ?? "").toLowerCase().includes(query) ||
+      (p.executable ?? "").toLowerCase().includes(query) ||
       String(p.pid).includes(query) ||
       p.cmdline.toLowerCase().includes(query),
   );
 });
+
+const hiddenLauncherCount = computed(() =>
+  showLaunchers.value
+    ? 0
+    : matchingProcesses.value.filter((p) => p.kind === "launcher").length,
+);
+
+const filteredProcesses = computed(() => {
+  const visible = showLaunchers.value
+    ? matchingProcesses.value
+    : matchingProcesses.value.filter((p) => p.kind !== "launcher");
+  const rank: Record<string, number> = { game: 0, process: 1, launcher: 2 };
+  return [...visible].sort((a, b) => {
+    const byKind = (rank[a.kind ?? "process"] ?? 1) - (rank[b.kind ?? "process"] ?? 1);
+    if (byKind !== 0) return byKind;
+    const byName = (a.displayName ?? a.name).localeCompare(b.displayName ?? b.name, undefined, {
+      sensitivity: "base",
+    });
+    return byName !== 0 ? byName : a.pid - b.pid;
+  });
+});
+
+watch(filteredProcesses, (visible) => {
+  if (!visible.length) return;
+  if (
+    selectedPid.value === null ||
+    !visible.some((p) => p.pid === selectedPid.value)
+  ) {
+    selectedPid.value = visible[0]?.pid ?? null;
+  }
+});
+
+const selectedProcess = computed(
+  () => filteredProcesses.value.find((p) => p.pid === selectedPid.value) ?? null,
+);
+
+const attachedProcess = computed(
+  () =>
+    processes.value.find((p) => p.pid === attached.value?.pid) ?? null,
+);
 
 const busy = computed(
   () =>
@@ -237,8 +280,17 @@ function formatBytes(bytes: number): string {
 }
 
 function displayProcess(p: ScannerProcess): string {
-  const base = `${p.name}  ·  pid ${p.pid}`;
-  return p.cmdline ? `${base}  ·  ${shorten(p.cmdline, 90)}` : base;
+  const label =
+    p.kind === "game"
+      ? "[likely game] "
+      : p.kind === "launcher"
+        ? "[launcher/helper] "
+        : "";
+  const shownName = p.displayName || p.name;
+  const alias =
+    p.displayName && p.displayName !== p.name ? ` (${p.name})` : "";
+  const base = `${label}${shownName}  ·  pid ${p.pid}${alias}`;
+  return p.cmdline ? `${base}  ·  ${shorten(p.cmdline, 100)}` : base;
 }
 
 async function loadProcesses(silent = false): Promise<void> {
@@ -249,10 +301,10 @@ async function loadProcesses(silent = false): Promise<void> {
     );
     processes.value = response.processes;
     if (
-      selectedPid.value === null ||
+      selectedPid.value !== null &&
       !processes.value.some((p) => p.pid === selectedPid.value)
     ) {
-      selectedPid.value = processes.value[0]?.pid ?? null;
+      selectedPid.value = null;
     }
   } catch (error) {
     if (!silent) attachError.value = errorMessage(error);
@@ -700,9 +752,19 @@ onBeforeUnmount(() => {
           id="process-filter"
           v-model="processFilter"
           type="text"
-          placeholder="name or pid"
+          placeholder="game name, executable, command line or pid"
           spellcheck="false"
         />
+        <label class="toggle-row">
+          <input v-model="showLaunchers" type="checkbox" />
+          <span>
+            Show launcher helpers
+            <span v-if="hiddenLauncherCount" class="muted">
+              ({{ hiddenLauncherCount }} hidden matching — Steam reaper,
+              pressure-vessel, srt-bwrap, …)
+            </span>
+          </span>
+        </label>
 
         <label class="field select-field" for="process-select">Process</label>
         <select id="process-select" v-model="selectedPid" size="8">
@@ -716,10 +778,22 @@ onBeforeUnmount(() => {
           </option>
         </select>
 
+        <p v-if="selectedProcess" class="muted selected-process">
+          Selected: <strong>{{ selectedProcess.displayName || selectedProcess.name }}</strong>
+          <template v-if="selectedProcess.displayName && selectedProcess.displayName !== selectedProcess.name">
+            ({{ selectedProcess.name }})
+          </template>
+          · pid {{ selectedProcess.pid }}
+        </p>
+
         <p class="muted hint">
           Game running but missing? Press Refresh (the list auto-refreshes every
-          5s); filtering also matches command-line paths (Proton/Wine/Flatpak).
-          If scans report permission denied on Linux, run
+          5s). Likely game processes are sorted to the top; Steam/Proton
+          launcher helpers (<code>reaper</code>, pressure-vessel, srt-bwrap, …)
+          are hidden by default because their command lines also contain the game
+          path — tick <strong>Show launcher helpers</strong> if you need them.
+          Filtering matches display name, executable, command line and pid. If
+          scans report permission denied on Linux, run
           <code>sudo sysctl kernel.yama.ptrace_scope=0</code> (or grant
           <code>CAP_SYS_PTRACE</code>).
         </p>
@@ -733,7 +807,10 @@ onBeforeUnmount(() => {
             {{ attachBusy ? "Attaching…" : "Attach" }}
           </button>
           <span v-if="attached" class="ok summary-line">
-            {{ attached.name }} · {{ attached.readableRegions }} readable regions
+            {{ attachedProcess?.displayName || attached.name }}<template
+              v-if="attachedProcess && attachedProcess.displayName && attachedProcess.displayName !== attached.name"
+            > ({{ attached.name }})</template>
+            · {{ attached.readableRegions }} readable regions
             · {{ formatBytes(attached.readableBytes) }}
           </span>
         </div>
@@ -1421,6 +1498,29 @@ h4 {
 
 .select-field {
   margin-top: 12px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.8rem;
+  color: #52607a;
+  cursor: pointer;
+}
+
+.toggle-row input[type="checkbox"] {
+  width: auto;
+  margin: 2px 0 0;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
+.selected-process {
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
 }
 
 input,

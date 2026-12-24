@@ -41,6 +41,7 @@ public class ScanEngineTests
 
         Assert.NotNull(fixtureProcess);
         Assert.Contains("GameBench.ScanFixture", fixtureProcess!.Cmdline);
+        Assert.Contains("dotnet", fixtureProcess.Executable, StringComparison.OrdinalIgnoreCase);
         ProcessSession session = ProcessSession.Open(fixture.Pid);
         Assert.Equal(fixture.Pid, session.Pid);
         Assert.NotEmpty(session.Name);

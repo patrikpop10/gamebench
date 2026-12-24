@@ -413,7 +413,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Managed decompiler (M3) is implemented in §12 and managed edit/compile/apply + linking (M4) in §13;
   native/patch milestones remain planned.
 
-**M2.1 scanner usability follow-up (done in v0.4.1)**
+**M2.1 scanner usability follow-up (done in v0.4.1, process picker v0.4.2)**
 
 - `ScanScope` (`AllReadable`, `WritableOnly`) on `ScanEngine.StartScan`/`scanner.scan`; writable-only skips
   non-writable mappings (UI default) to cut false hits for mutable game values; `AllReadable` remains available for
@@ -428,9 +428,17 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Scanner UI: **Memory scope** selector, region column, **Refresh values** button (numeric sessions) with
   changed-row highlighting, quick refine buttons (`Changed`/`Unchanged`/`Increased`/`Decreased`), Undo refine
   button with depth, exact-value prefill from the latest scan/refine, and guided inline hints.
+- Process picker clarity (v0.4.2): `ProcessInfo` gains `Executable` (NUL-delimited argv[0] from
+  `/proc/<pid>/cmdline`); `scanner.processes` returns `executable`, `displayName`, `kind` (`game`/`launcher`/
+  `process`). Wrappers (`reaper`, `pv-adverb`, `srt-bwrap`, `pressure-vessel`, `steam-runtime-*`, shell wrappers)
+  classify as `launcher`; `/steamapps/common/` paths and Unity processes classify as `game`; `displayName` prefers
+  the executable basename when comm has spaces or is a 15-char truncation (Unity's `Unity Main Thre` →
+  `Go Next.x86_64`). UI hides launcher helpers by default with a toggle + hidden-match count, sorts likely games to
+  the top, auto-selects the first visible filter result, shows comm alias and selected/attached display names.
 - Tests: engine `WritableScope_RefreshValues_And_UndoRefine` (all hits in writable regions, refresh changed count,
-  history restore); backend `WritableScope_RefreshValues_UndoRefine_Workflow` + invalid scope error. Totals now
-  21 engine + 13 backend = 34 tests. Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned
+  history restore) + argv[0] assertion; backend `WritableScope_RefreshValues_UndoRefine_Workflow` + invalid scope
+  error + `ProcessClassificationTests` (reaper/runtime/shell wrappers, Unity game/display name, generic process).
+  Totals now 21 engine + 15 backend = 36 tests. Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned
   scans and multi-type simultaneous scans are still not implemented; `Refresh values` is numeric-only and
   highlights only the currently loaded preview rows (`changedCount` covers all hits).
 
@@ -549,7 +557,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   exact original bytes/hash and original behavior (`13`); invalid source leaves file untouched; external
   `System.Math` imports remap fine; journal listing skips corrupt lines. Existing table test now also asserts
   link → save → load preserves `linkedMethod` and `unlink` clears it. Totals at M4: 20 engine + 12 backend = 32
-  tests; M2.1 scanner usability adds one of each → 34 total, Debug + Release green.
+  tests; M2.1 scanner usability + process picker adds 1 engine + 3 backend → 36 total, Debug + Release green.
 
 **Honest gaps / deviations**
 

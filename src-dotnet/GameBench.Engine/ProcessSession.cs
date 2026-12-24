@@ -5,7 +5,7 @@ using Anvil.Interop;
 
 namespace GameBench.Engine;
 
-public sealed record ProcessInfo(int Pid, string Name, string Cmdline);
+public sealed record ProcessInfo(int Pid, string Name, string Cmdline, string Executable);
 
 public sealed record MemoryRegion(long Start, long End, string Permissions, long Offset, string Path)
 {
@@ -84,8 +84,8 @@ public sealed class ProcessSession
             try
             {
                 string name = ReadProcessName(pid);
-                string cmdline = ReadCommandLine(pid);
-                processes.Add(new ProcessInfo(pid, name, cmdline));
+                (string cmdline, string executable) = ReadCommandLineInfo(pid);
+                processes.Add(new ProcessInfo(pid, name, cmdline, executable));
             }
             catch (IOException)
             {
@@ -152,17 +152,21 @@ public sealed class ProcessSession
         return string.IsNullOrWhiteSpace(name) ? $"pid {pid}" : name;
     }
 
-    private static string ReadCommandLine(int pid)
+    private static (string Cmdline, string Executable) ReadCommandLineInfo(int pid)
     {
         string path = $"/proc/{pid}/cmdline";
         byte[] bytes = File.ReadAllBytes(path);
         if (bytes.Length == 0)
-            return "";
+            return ("", "");
+
+        int firstNul = Array.IndexOf(bytes, (byte)0);
+        int argv0Length = firstNul >= 0 ? firstNul : bytes.Length;
+        string executable = System.Text.Encoding.UTF8.GetString(bytes, 0, argv0Length).Trim();
 
         string text = System.Text.Encoding.UTF8.GetString(bytes).Replace('\0', ' ').Trim();
         if (text.Length > 400)
             text = text[..397] + "...";
-        return text;
+        return (text, executable);
     }
 
     /// <summary>Human-readable explanation for a failed process memory read (errno from libc).</summary>

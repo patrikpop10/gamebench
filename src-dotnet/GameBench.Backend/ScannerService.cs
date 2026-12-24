@@ -22,15 +22,93 @@ internal sealed class ScannerService
         var items = new JsonArray();
         foreach (ProcessInfo process in processes)
         {
+            string exeName = Path.GetFileName(process.Executable.TrimEnd('/'));
+            string kind = ClassifyProcess(process.Name, exeName, process.Cmdline);
             items.Add(new JsonObject
             {
                 ["pid"] = process.Pid,
                 ["name"] = process.Name,
                 ["cmdline"] = process.Cmdline,
+                ["executable"] = process.Executable,
+                ["displayName"] = BuildDisplayName(process.Name, exeName),
+                ["kind"] = kind,
             });
         }
 
         return new JsonObject { ["processes"] = items };
+    }
+
+    private static readonly HashSet<string> LauncherNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "reaper",
+        "pv-adverb",
+        "srt-bwrap",
+        "bwrap",
+        "pressure-vessel",
+        "steam-launch-wrapper",
+        "steam-runtime-launch-client",
+        "steam-runtime-supervisor",
+        "steam-runtime-steamrt",
+        "steam-runtime-soldier",
+        "gameoverlayui",
+        "gamescope",
+        "gamemoderun",
+        "mangohud",
+    };
+
+    /// <summary>
+    /// Heuristic process labels for the UI: Steam/Proton runtime wrappers (reaper, pressure-vessel,
+    /// srt-bwrap, ...) are marked "launcher" so a search for a game name does not surface both the
+    /// wrapper and the actual game process. The real game process also carries the game path in its
+    /// cmdline, so wrappers would otherwise match the same filter.
+    /// </summary>
+    internal static string ClassifyProcess(string comm, string exeName, string cmdline)
+    {
+        bool launcherName =
+            LauncherNames.Contains(comm) ||
+            LauncherNames.Contains(exeName) ||
+            comm.StartsWith("steam-runtime-", StringComparison.OrdinalIgnoreCase) ||
+            exeName.StartsWith("steam-runtime-", StringComparison.OrdinalIgnoreCase) ||
+            comm.StartsWith("pv-", StringComparison.OrdinalIgnoreCase) ||
+            exeName.StartsWith("pv-", StringComparison.OrdinalIgnoreCase);
+
+        bool shellLauncher =
+            (exeName is "sh" or "bash" or "env" or "dash") &&
+            (cmdline.Contains("SteamLinuxRuntime", StringComparison.OrdinalIgnoreCase) ||
+             cmdline.Contains("steam-runtime", StringComparison.OrdinalIgnoreCase) ||
+             cmdline.Contains("pressure-vessel", StringComparison.OrdinalIgnoreCase) ||
+             cmdline.Contains("steamrt64/reaper", StringComparison.OrdinalIgnoreCase));
+
+        if (launcherName || shellLauncher)
+            return "launcher";
+
+        if (cmdline.Contains("/steamapps/common/", StringComparison.OrdinalIgnoreCase) ||
+            comm.StartsWith("Unity", StringComparison.OrdinalIgnoreCase) ||
+            comm.Contains("Unity Main", StringComparison.OrdinalIgnoreCase))
+        {
+            return "game";
+        }
+
+        return "process";
+    }
+
+    internal static string BuildDisplayName(string comm, string exeName)
+    {
+        if (string.IsNullOrEmpty(exeName))
+            return comm;
+
+        // Unity sets the main process comm to "Unity Main Thread" (truncated to 15 chars);
+        // other runtimes truncate comm too. Prefer the real executable basename when comm is
+        // truncated or not a single identifier, keeping comm visible as an alias in the UI.
+        if (comm.Contains(' ') ||
+            (comm.Length >= 15 &&
+             exeName.StartsWith(comm, StringComparison.OrdinalIgnoreCase) &&
+             exeName.Length > comm.Length))
+        {
+            return exeName;
+        }
+
+        return comm;
     }
 
     public JsonObject DescribeProcess(int pid)

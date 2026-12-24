@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.4.1` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.4.2` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -83,9 +83,13 @@ The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
 ## 4. Use the memory scanner tab
 
 1. Switch to **Memory scanner** in the top tabs.
-2. **Process**: `Refresh list` loads local Linux PIDs/names; filter by name/pid, pick a process, press `Attach`.
-   The summary shows readable region count and readable bytes; errors (missing process, permission denied) appear
-   inline.
+2. **Process**: `Refresh list` loads local Linux processes. Likely games (Steam `/steamapps/common/` paths,
+   Unity processes) are sorted to the top and tagged `[likely game]`; filtering matches display name, executable,
+   command line and pid, and auto-selects the first visible match. The real executable is shown as the display name
+   when comm is truncated/thread-like (for example Unity's `Unity Main Thre` becomes `Go Next.x86_64`). Steam/Proton
+   launcher helpers (`reaper`, `pressure-vessel`, `srt-bwrap`, `pv-adverb`, `steam-runtime-*`) are hidden by default
+   because their command lines also contain the game path — tick **Show launcher helpers** if needed. Pick a process
+   and press `Attach`; the summary shows readable region count and readable bytes, with errors inline.
 3. **Scan**: choose a value type (`U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
    `BytePattern`), a **Memory scope**, enter a value and `Max hits` (default 2000, capped at 100000), press
    `Scan memory`.
@@ -240,7 +244,7 @@ threading notes, and packaging guidance.
 
 ```bash
 dotnet build GameBench.slnx                    # engine + backend + tests
-dotnet test GameBench.slnx                     # 21 engine + 13 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
+dotnet test GameBench.slnx                     # 21 engine + 15 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -277,9 +281,12 @@ the folder next to the executable first, then the bundled resource directory, th
   `sudo setcap cap_sys_ptrace+ep ~/.local/share/gamebench/gamebench` (re-apply after reinstall/update).
   `Attach` probes memory access up front and returns the actionable permission message (errno 1/13); refine
   does the same if hits become unreadable.
-- **Game is running but not in the process list** — the list refreshes every 5 seconds while the tab is visible,
-  or press `Refresh list`. Process `comm` names are truncated to 15 chars; the list/display also includes
-  `/proc/<pid>/cmdline`, and the filter matches command-line paths (useful for Proton/Wine/Flatpak games).
+- **Game is running but not in the process list / the list shows `reaper` and `Unity Main Thread`** — Steam Linux
+  Runtime wrappers (`reaper`, `pressure-vessel`, `srt-bwrap`, `pv-adverb`, `steam-runtime-*`) share the game path on
+  their command line and are now hidden by default; tick **Show launcher helpers** to reveal them. The actual game
+  process is tagged `[likely game]` and displayed using its executable name (e.g. `Go Next.x86_64`) with the
+  truncated comm (`Unity Main Thre`) as an alias. The list refreshes every 5 seconds while the tab is visible, or
+  press `Refresh list`. Filtering matches display name, executable, command line and pid.
 - **`Process … no longer exists`** — the game exited (or crashed) after attach; relaunch it and attach again.
 - **`Could not read any memory from process …`** — `process_vm_readv` was denied for all regions. Use the same
   user as the target, check `ptrace_scope`/`CAP_SYS_PTRACE`, and note that protected/anti-cheat processes will
@@ -428,10 +435,13 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Decompiler editor/diagnostics/patch-history/watch-link UI, 2 new backend patch tests + link assertions
   (20 engine + 12 backend = 32 tests, incl. executing patched fixture method in a collectible load context and
   hash-checked revert).
-- **M2.1 scanner usability: done (v0.4.1)** — `ScanScope` (`WritableOnly`/`AllReadable`) in `ScanEngine.StartScan`/`scanner.scan` +
-  `scanner.scan`; per-hit mapping `region` labels; `scanner.refreshValues` / `ScanEngine.RefreshValues` live
-  numeric re-read with changed count; refine history (20 steps) + `scanner.undoRefine`; Scanner UI memory-scope
-  select, region column, Refresh values with changed-row highlighting, quick refine buttons, exact-value
-  prefill/tips and Undo refine; 1 new engine test + 1 new backend test (21 engine + 13 backend = 34 tests).
+- **M2.1 scanner usability + process picker: done (v0.4.1/v0.4.2)** — `ProcessInfo.Executable` (argv[0]) and
+  backend process classification (`kind`: `game`/`launcher`/`process`, `displayName`, `executable`), UI hides
+  launcher helpers by default with toggle/hidden count, sorts likely games first, auto-selects visible filter match,
+  shows Unity alias; `ScanScope` (`WritableOnly`/`AllReadable`) in `ScanEngine.StartScan`/`scanner.scan`; per-hit
+  mapping `region` labels; `scanner.refreshValues` / `ScanEngine.RefreshValues` live numeric re-read with changed
+  count; refine history (20 steps) + `scanner.undoRefine`; Scanner UI memory-scope select, region column, Refresh
+  values with changed-row highlighting, quick refine buttons, exact-value prefill/tips and Undo refine; 1 new
+  engine test + 3 new backend tests (process classification/display name; 21 engine + 15 backend = 36 tests).
 - **Next (M5/M6)**: native ELF decompiler-lite and native live patch/debug/module milestones; managed hot-load
   and richer property/generic editing can follow later.
