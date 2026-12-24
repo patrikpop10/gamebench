@@ -78,7 +78,7 @@ async function runAction(action: () => Promise<void>): Promise<void> {
 async function setValue(watch: WatchItem): Promise<void> {
   await runAction(async () => {
     const value = (editValues[watch.id] ?? watch.value).trim();
-    if (!value) throw new Error("Enter a value to write.");
+    if (!value) throw new Error("Enter a value to write");
     const response = await call<WatchResponse>("watch.setValue", {
       id: watch.id,
       value,
@@ -106,7 +106,7 @@ async function undoLast(): Promise<void> {
   await runAction(async () => {
     const response = await call<WatchResponse>("watch.undo", {});
     if (!response.undone) {
-      notice.value = "Nothing to undo.";
+      notice.value = "Nothing to undo";
       return;
     }
     applyResponse(response);
@@ -128,7 +128,7 @@ async function removeWatch(watch: WatchItem): Promise<void> {
 function openLinkedMethod(watch: WatchItem): void {
   const link = watch.linkedMethod;
   if (!link?.assemblyPath) {
-    notice.value = "This method link has no assembly path; link it again from the Decompiler tab.";
+    notice.value = "This method link has no assembly path; link it again from the Decompiler tab";
     return;
   }
   openDecompilerMethod(link.assemblyPath, link.methodToken);
@@ -149,7 +149,7 @@ async function clearWatches(): Promise<void> {
     const response = await call<WatchResponse>("watch.clear");
     applyResponse(response);
     for (const key of Object.keys(editValues)) delete editValues[key];
-    notice.value = "Watchlist cleared.";
+    notice.value = "Watchlist cleared";
   });
 }
 
@@ -158,14 +158,14 @@ async function saveTable(): Promise<void> {
   tableNotice.value = "";
   const name = tableName.value.trim();
   if (!name) {
-    tableError.value = "Enter a table name first.";
+    tableError.value = "Enter a table name first";
     return;
   }
   busy.value = true;
   try {
     const response = await call<WatchResponse>("tables.save", { name });
     if (response.tables) tables.value = response.tables;
-    tableNotice.value = `Saved table '${response.name}' (${watches.value.length} entries).`;
+    tableNotice.value = `Saved table '${response.name}' (${watches.value.length} entries)`;
   } catch (error) {
     tableError.value = errorMessage(error);
   } finally {
@@ -189,7 +189,7 @@ async function loadTable(name: string): Promise<void> {
     }
     const response = await call<WatchResponse>("tables.load", parameters);
     applyResponse(response);
-    tableNotice.value = `Loaded table '${response.name}'.`;
+    tableNotice.value = `Loaded table '${response.name}'`;
     actionError.value = "";
   } catch (error) {
     tableError.value = errorMessage(error);
@@ -205,7 +205,7 @@ async function deleteTable(name: string): Promise<void> {
   try {
     const response = await call<WatchResponse>("tables.delete", { name });
     if (response.tables) tables.value = response.tables;
-    tableNotice.value = response.deleted ? `Deleted table '${name}'.` : "Table was already gone.";
+    tableNotice.value = response.deleted ? `Deleted table '${name}'` : "Table was already gone";
   } catch (error) {
     tableError.value = errorMessage(error);
   } finally {
@@ -237,12 +237,11 @@ onBeforeUnmount(() => {
 <template>
   <section class="watchlist">
     <header class="view-intro">
-      <p class="eyebrow">M2/M4 · watch, edit, freeze, tables, method links</p>
-      <h2>Watchlist &amp; memory edits</h2>
+      <h2>Watchlist</h2>
       <p class="lede">
         Watch addresses found in the scanner, edit values with undo, freeze them
-        so the game cannot change them, and save/load address tables locally.
-        Link a watched address to a decompiled method to jump back to its code.
+        at a fixed value, and save address tables locally. Link a watch to a
+        decompiled method to jump back to its code.
       </p>
     </header>
 
@@ -273,8 +272,8 @@ onBeforeUnmount(() => {
 
         <p class="muted">
           Add addresses from the <strong>Memory scanner</strong> results with
-          the <code>Watch</code> button. Values refresh automatically every
-          second; freezing writes the value repeatedly (~20 Hz).
+          <code>Watch</code>. Values refresh every second; freezing rewrites the
+          value at roughly 20 Hz.
         </p>
 
         <p v-if="notice" class="ok notice">{{ notice }}</p>
@@ -387,9 +386,9 @@ onBeforeUnmount(() => {
       <article class="card">
         <h3>Saved tables</h3>
         <p class="muted">
-          Tables are JSON files under your local data directory
-          (<code>~/.local/share/gamebench/data/tables</code> by default; override
-          with <code>GAMEBENCH_DATA_DIR</code>).
+          Tables are JSON files in the local data directory
+          (<code>~/.local/share/gamebench/data/tables</code>, override with
+          <code>GAMEBENCH_DATA_DIR</code>).
         </p>
 
         <div class="save-row">
@@ -454,42 +453,34 @@ onBeforeUnmount(() => {
 }
 
 .view-intro {
-  margin-bottom: 20px;
+  margin: 0 0 24px;
 }
 
 .view-intro h2 {
   margin: 0 0 8px;
-  font-size: clamp(1.5rem, 2.4vw, 1.9rem);
-  letter-spacing: -0.02em;
-}
-
-.eyebrow {
-  margin: 0 0 6px;
-  font-size: 0.75rem;
-  font-weight: 650;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #4a62b8;
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 .lede {
-  max-width: 720px;
+  max-width: 680px;
   margin: 0;
-  color: #52607a;
+  color: var(--text-2);
+  font-size: 14px;
 }
 
 .watch-grid {
   display: grid;
-  gap: 18px;
+  gap: 20px;
 }
 
 .card {
-  padding: 20px 22px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.74);
-  box-shadow: 0 14px 40px rgba(30, 41, 59, 0.06);
-  backdrop-filter: blur(12px);
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
 }
 
 .card-head {
@@ -497,13 +488,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
+  margin-bottom: 16px;
 }
 
 h3 {
   margin: 0 0 12px;
-  font-size: 1.02rem;
-  letter-spacing: -0.01em;
+  font-size: 16px;
+  font-weight: 500;
 }
 
 .card-head h3 {
@@ -519,145 +510,172 @@ h3 {
 button {
   cursor: pointer;
   border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 8px 14px;
-  font: inherit;
-  font-weight: 600;
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
   transition:
-    background 0.15s ease,
-    border-color 0.15s ease,
-    opacity 0.15s ease;
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease);
 }
 
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 button.small {
-  padding: 5px 9px;
-  font-size: 0.78rem;
-  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-control);
 }
 
 .primary {
-  background: #4f6ef7;
-  color: #fff;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+  border-color: var(--primary-bg);
 }
 
 .primary:hover:not(:disabled) {
-  background: #3f5de8;
+  background: var(--primary-bg-hover);
+  border-color: var(--primary-bg-hover);
 }
 
 .ghost {
   background: transparent;
-  color: inherit;
-  border-color: rgba(148, 163, 184, 0.5);
+  color: var(--text-2);
+  border-color: var(--border-strong);
 }
 
 .ghost:hover:not(:disabled) {
-  border-color: #4f6ef7;
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .ghost.danger {
-  color: #b42318;
-  border-color: rgba(180, 35, 24, 0.4);
+  color: var(--danger);
+  border-color: var(--border);
+}
+
+.ghost.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
 }
 
 .muted {
-  color: #62708a;
-  font-size: 0.88rem;
+  color: var(--text-2);
+  font-size: 13px;
 }
 
 .linked-method {
   margin-top: 8px;
-  padding: 8px 9px;
-  border: 1px solid rgba(79, 110, 247, 0.25);
-  border-radius: 9px;
-  background: rgba(79, 110, 247, 0.06);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
 }
 
 .linked-signature {
-  font-size: 0.78rem;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .linked-meta {
-  margin-top: 2px;
-  font-size: 0.76rem;
+  margin-top: 4px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .linked-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .mono {
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .notice {
-  margin: 10px 0 0;
-  font-size: 0.86rem;
+  margin: 12px 0 0;
+  font-size: 13px;
 }
 
 .ok {
-  color: #087e5d;
+  color: var(--ok);
 }
 
 .error {
-  margin: 10px 0 0;
-  color: #b42318;
-  font-size: 0.86rem;
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
 .row-error {
-  margin-top: 5px;
-  font-size: 0.75rem;
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 .notes {
-  font-size: 0.75rem;
+  font-size: 12px;
 }
 
 .frozen-note {
-  margin-top: 3px;
-  font-size: 0.72rem;
-  color: #4a62b8;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--accent-ink);
+}
+
+.frozen-note::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 .table-wrap {
-  margin-top: 14px;
+  margin-top: 16px;
   overflow: auto;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: 13px;
 }
 
 th,
 td {
-  padding: 8px 10px;
+  padding: 8px 12px;
   text-align: left;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
 
 th {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #75839c;
-  background: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3);
+  background: var(--surface-2);
+}
+
+tbody tr:hover td {
+  background: var(--surface-2);
 }
 
 tbody tr:last-child td {
@@ -666,59 +684,64 @@ tbody tr:last-child td {
 
 .edit-cell {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
 }
 
-.edit-input {
-  width: 92px;
-  padding: 5px 7px;
-  border: 1px solid rgba(148, 163, 184, 0.5);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.8);
-  color: inherit;
-  font: inherit;
-  font-size: 0.8rem;
+.edit-cell .edit-input {
+  width: 96px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .freeze-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 0.8rem;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-2);
   white-space: nowrap;
+}
+
+.freeze-toggle input {
+  accent-color: var(--accent);
 }
 
 .field {
   display: block;
-  margin: 10px 0 6px;
-  font-size: 0.76rem;
-  font-weight: 650;
-  color: #75839c;
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
 }
 
 input[type="text"] {
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid rgba(148, 163, 184, 0.5);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.8);
-  color: inherit;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
   outline: none;
-  font: inherit;
+  transition: border-color 140ms var(--ease);
 }
 
 input:focus {
-  border-color: #4f6ef7;
-  box-shadow: 0 0 0 3px rgba(79, 110, 247, 0.15);
+  border-color: var(--accent);
 }
 
 .save-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px;
-  margin-top: 8px;
+  gap: 12px;
+  margin-top: 16px;
 }
 
 .save-row .grow {
@@ -730,15 +753,15 @@ input:focus {
 }
 
 .load-row {
-  margin-top: 4px;
+  margin-top: 16px;
 }
 
 .load-row input {
-  max-width: 230px;
+  max-width: 240px;
 }
 
 .table-list {
-  margin: 14px 0 0;
+  margin: 16px 0 0;
   padding: 0;
   list-style: none;
   display: grid;
@@ -749,76 +772,19 @@ input:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.55);
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
 }
 
 .table-actions {
   display: flex;
-  gap: 6px;
+  gap: 8px;
 }
 
 .empty {
   margin: 12px 0 0;
-}
-
-@media (prefers-color-scheme: dark) {
-  .eyebrow {
-    color: #9db0ff;
-  }
-
-  .lede,
-  .muted,
-  .field,
-  .notes {
-    color: #9aa8c2;
-  }
-
-  .card {
-    background: rgba(20, 27, 45, 0.72);
-    border-color: rgba(122, 140, 175, 0.25);
-    box-shadow: 0 14px 44px rgba(0, 0, 0, 0.28);
-  }
-
-  input[type="text"],
-  .edit-input,
-  .table-list li,
-  th {
-    background: rgba(12, 17, 29, 0.7);
-    border-color: rgba(122, 140, 175, 0.35);
-  }
-
-  th {
-    background: rgba(16, 23, 39, 0.95);
-  }
-
-  th,
-  td {
-    border-color: rgba(122, 140, 175, 0.22);
-  }
-
-  .ghost {
-    border-color: rgba(122, 140, 175, 0.4);
-  }
-
-  .ghost.danger {
-    color: #fca5a5;
-    border-color: rgba(252, 165, 165, 0.4);
-  }
-
-  .ok {
-    color: #6ee7b7;
-  }
-
-  .error {
-    color: #fca5a5;
-  }
-
-  .frozen-note {
-    color: #9db0ff;
-  }
 }
 </style>

@@ -7,29 +7,32 @@ import { nav } from "./lib/navigation";
 
 <template>
   <main class="shell">
-    <nav class="view-tabs" aria-label="GameBench views">
-      <button
-        class="tab"
-        :class="{ active: nav.activeView === 'scanner' }"
-        @click="nav.activeView = 'scanner'"
-      >
-        Memory scanner
-      </button>
-      <button
-        class="tab"
-        :class="{ active: nav.activeView === 'watchlist' }"
-        @click="nav.activeView = 'watchlist'"
-      >
-        Watchlist
-      </button>
-      <button
-        class="tab"
-        :class="{ active: nav.activeView === 'decompiler' }"
-        @click="nav.activeView = 'decompiler'"
-      >
-        Decompiler
-      </button>
-    </nav>
+    <header class="topbar">
+      <span class="wordmark">GameBench</span>
+      <nav class="view-tabs" aria-label="GameBench views">
+        <button
+          class="tab"
+          :class="{ active: nav.activeView === 'scanner' }"
+          @click="nav.activeView = 'scanner'"
+        >
+          Memory scanner
+        </button>
+        <button
+          class="tab"
+          :class="{ active: nav.activeView === 'watchlist' }"
+          @click="nav.activeView = 'watchlist'"
+        >
+          Watchlist
+        </button>
+        <button
+          class="tab"
+          :class="{ active: nav.activeView === 'decompiler' }"
+          @click="nav.activeView = 'decompiler'"
+        >
+          Decompiler
+        </button>
+      </nav>
+    </header>
 
     <ScannerView v-show="nav.activeView === 'scanner'" />
     <WatchlistView v-show="nav.activeView === 'watchlist'" />
@@ -39,41 +42,75 @@ import { nav } from "./lib/navigation";
 
 <style scoped>
 .shell {
-  max-width: 1180px;
+  max-width: 1440px;
   margin: 0 auto;
-  padding: 40px 28px 32px;
+  padding: 0 32px 32px;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  height: 56px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.wordmark {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .view-tabs {
   display: flex;
-  gap: 6px;
-  margin-bottom: 24px;
-  padding: 4px;
-  width: fit-content;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.55);
+  align-items: stretch;
+  gap: 20px;
+  height: 100%;
 }
 
 .tab {
-  padding: 8px 14px;
+  position: relative;
+  padding: 0 2px;
   border: none;
-  border-radius: 8px;
   background: transparent;
-  color: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  opacity: 0.7;
-  transition: opacity 0.15s ease, background 0.15s ease;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 500;
+  transition: color 140ms var(--ease);
 }
 
 .tab:hover {
-  opacity: 1;
+  color: var(--text);
 }
 
 .tab.active {
-  background: #4f6ef7;
-  color: #fff;
-  opacity: 1;
+  color: var(--text);
+}
+
+.tab.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 1px;
+}
+
+@media (max-width: 760px) {
+  .shell {
+    padding: 0 16px 24px;
+  }
+
+  .topbar {
+    gap: 16px;
+    overflow-x: auto;
+  }
+
+  .view-tabs {
+    gap: 16px;
+  }
 }
 </style>

@@ -331,7 +331,7 @@ function resetNativeView(): void {
 async function openNativeBinary(pathOverride?: string): Promise<void> {
   const path = (pathOverride ?? nativePathInput.value).trim();
   if (!path) {
-    nativeError.value = "Enter a local ELF executable or .so path first.";
+    nativeError.value = "Enter a local ELF executable or .so path first";
     return;
   }
   nativePathInput.value = path;
@@ -474,7 +474,7 @@ function resetAssemblyView(): void {
 async function openAssembly(pathOverride?: string): Promise<void> {
   const path = (pathOverride ?? pathInput.value).trim();
   if (!path) {
-    openError.value = "Enter a local .dll or .exe path first.";
+    openError.value = "Enter a local .dll or .exe path first";
     return;
   }
   if (pathOverride !== undefined) pathInput.value = path;
@@ -660,7 +660,7 @@ async function runPreview(): Promise<void> {
   if (!assemblyId.value || !decompiled.value) return;
   const source = editSource.value;
   if (!source.trim()) {
-    patchError.value = "Enter a C# method declaration first.";
+    patchError.value = "Enter a C# method declaration first";
     return;
   }
   compileBusy.value = true;
@@ -687,7 +687,7 @@ async function applyPatch(): Promise<void> {
   if (!assemblyId.value || !decompiled.value) return;
   const source = editSource.value;
   if (!source.trim()) {
-    patchError.value = "Enter a C# method declaration first.";
+    patchError.value = "Enter a C# method declaration first";
     return;
   }
   const methodToken = decompiled.value.methodToken;
@@ -705,7 +705,7 @@ async function applyPatch(): Promise<void> {
     });
     preview.value = { success: result.success, diagnostics: result.diagnostics };
     if (!result.success || !result.patch) {
-      patchError.value = "Patch was not applied; fix the compile diagnostics first.";
+      patchError.value = "Patch was not applied; fix the compile diagnostics first";
       return;
     }
     const patch = result.patch;
@@ -716,7 +716,7 @@ async function applyPatch(): Promise<void> {
     editNote.value = "";
     patchNotice.value =
       `Patched ${patch.methodSignature} (${patch.id}). Backup: ${patch.backupPath}. ` +
-      "Restart the game to load the patched DLL; already-loaded code in a running process is unchanged.";
+      "Restart the game to load the patched DLL; already-loaded code in a running process is unchanged";
   } catch (error) {
     patchError.value = errorMessage(error);
   } finally {
@@ -757,7 +757,7 @@ async function revertPatch(patch: PatchRecord): Promise<void> {
       if (decompiled.value) editSource.value = decompiled.value.editTemplate;
       preview.value = null;
     }
-    patchNotice.value = `Reverted patch ${patch.id}; restored ${response.assemblyPath} from backup.`;
+    patchNotice.value = `Reverted patch ${patch.id}; restored ${response.assemblyPath} from backup`;
   } catch (error) {
     patchError.value = errorMessage(error);
   } finally {
@@ -809,7 +809,7 @@ async function linkWatch(watch: WatchItem): Promise<void> {
       signature: decompiled.value.signature,
     });
     watches.value = response.watches ?? watches.value;
-    linkNotice.value = `Linked ${watch.address} to ${decompiled.value.signature}.`;
+    linkNotice.value = `Linked ${watch.address} to ${decompiled.value.signature}`;
   } catch (error) {
     linkError.value = errorMessage(error);
   } finally {
@@ -860,11 +860,11 @@ async function assemblePatchPreview(): Promise<void> {
 
 async function applyNativePatch(): Promise<void> {
   if (!patchAddress.value.trim()) {
-    nativePatchError.value = "Enter a patch address (hex).";
+    nativePatchError.value = "Enter a patch address (hex)";
     return;
   }
   if (!patchSource.value.trim()) {
-    nativePatchError.value = "Enter assembly or hex patch bytes.";
+    nativePatchError.value = "Enter assembly or hex patch bytes";
     return;
   }
   patchBusy.value = true;
@@ -881,7 +881,7 @@ async function applyNativePatch(): Promise<void> {
         assembler: patchAssembler.value,
         note: patchNote.value.trim() || undefined,
       });
-      nativePatchNotice.value = `Live process patch ${applied.id} applied to pid ${applied.pid} at ${applied.address}. Revive/revert via the journal below.`;
+      nativePatchNotice.value = `Live process patch ${applied.id} applied to pid ${applied.pid} at ${applied.address}. Revive/revert via the journal below`;
       await loadNativePatches();
     } else if (patchTarget.value === "elf") {
       if (!nativeInfo.value) throw new Error("Open a native ELF binary first.");
@@ -893,10 +893,10 @@ async function applyNativePatch(): Promise<void> {
         note: patchNote.value.trim() || undefined,
       });
       const path = nativeInfo.value.path;
-      nativePatchNotice.value = `ELF patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}. Reopening analysis.`;
+      nativePatchNotice.value = `ELF patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}. Reopening analysis`;
       await loadNativePatches();
       await openNativeBinary(path);
-      nativePatchNotice.value = `ELF patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}.`;
+      nativePatchNotice.value = `ELF patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}`;
     } else {
       if (!peInfo.value) throw new Error("Open a PE binary first.");
       const applied = await call<NativePatchRecord>("native.patch.pe.apply", {
@@ -907,10 +907,10 @@ async function applyNativePatch(): Promise<void> {
         note: patchNote.value.trim() || undefined,
       });
       const path = peInfo.value.path;
-      nativePatchNotice.value = `PE patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}. Reopening analysis.`;
+      nativePatchNotice.value = `PE patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}. Reopening analysis`;
       await loadNativePatches();
       await openPeBinary(path);
-      nativePatchNotice.value = `PE patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}.`;
+      nativePatchNotice.value = `PE patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}`;
     }
   } catch (error) {
     nativePatchError.value = errorMessage(error);
@@ -932,7 +932,7 @@ async function revertNativePatch(patch: NativePatchRecord): Promise<void> {
     } else if (patch.target === "pe" && peInfo.value?.path === patch.filePath) {
       await openPeBinary(patch.filePath);
     }
-    nativePatchNotice.value = `Reverted ${patch.target} patch ${response.patchId}.`;
+    nativePatchNotice.value = `Reverted ${patch.target} patch ${response.patchId}`;
   } catch (error) {
     nativePatchError.value = errorMessage(error);
   } finally {
@@ -943,7 +943,7 @@ async function revertNativePatch(patch: NativePatchRecord): Promise<void> {
 async function debugAttach(): Promise<void> {
   const pid = parsePositivePid(debugPid.value);
   if (pid === null) {
-    debugError.value = "Enter a positive process id to attach.";
+    debugError.value = "Enter a positive process id to attach";
     return;
   }
   debugBusy.value = true;
@@ -954,7 +954,7 @@ async function debugAttach(): Promise<void> {
     debugSessionId.value = response.sessionId;
     debugRegisters.value = response.registers;
     debugStop.value = null;
-    debugNotice.value = `Attached to pid ${response.pid}. Process is stopped; set breakpoints/watchpoints then Continue or Step.`;
+    debugNotice.value = `Attached to pid ${response.pid}. Process is stopped; set breakpoints/watchpoints then Continue or Step`;
   } catch (error) {
     debugError.value = errorMessage(error);
   } finally {
@@ -969,7 +969,7 @@ async function debugDetach(): Promise<void> {
   debugError.value = "";
   try {
     await call("native.debug.detach", { sessionId: id });
-    debugNotice.value = `Detached from ${id}; process resumed.`;
+    debugNotice.value = `Detached from ${id}; process resumed`;
     debugSessionId.value = null;
     debugRegisters.value = null;
     debugStop.value = null;
@@ -983,7 +983,7 @@ async function debugDetach(): Promise<void> {
 async function runDebugAction(action: "setBreakpoint" | "removeBreakpoint" | "setWatchpoint" | "removeWatchpoint" | "continue" | "step" | "wait"): Promise<void> {
   const id = debugSessionId.value;
   if (!id) {
-    debugError.value = "Attach to a process first.";
+    debugError.value = "Attach to a process first";
     return;
   }
   debugBusy.value = true;
@@ -1008,7 +1008,7 @@ async function runDebugAction(action: "setBreakpoint" | "removeBreakpoint" | "se
       debugNotice.value = `Hardware write watchpoint set at ${debugWatchpointAddress.value} (${debugWatchLength.value} bytes)`;
     } else if (action === "removeWatchpoint") {
       await call(`native.debug.removeWatchpoint`, { sessionId: id });
-      debugNotice.value = "Watchpoint removed.";
+      debugNotice.value = "Watchpoint removed";
     } else {
       const response = await call<NativeDebugStopResponse>(`native.debug.${action}`, {
         sessionId: id,
@@ -1017,7 +1017,7 @@ async function runDebugAction(action: "setBreakpoint" | "removeBreakpoint" | "se
       debugStop.value = response;
       if (response.registers) debugRegisters.value = response.registers;
       debugNotice.value = response.running
-        ? `Still running (wait ${debugTimeoutMs.value} ms timed out); call Wait or Continue again.`
+        ? `Still running (wait ${debugTimeoutMs.value} ms timed out); call Wait or Continue again`
         : `Stop: ${response.reason}${response.breakpointAddress ? ` at ${response.breakpointAddress}` : ""}${response.watchpointAddress ? ` watchpoint ${response.watchpointAddress}` : ""}${response.signal ? ` signal=${response.signal}` : ""}`;
     }
   } catch (error) {
@@ -1029,7 +1029,7 @@ async function runDebugAction(action: "setBreakpoint" | "removeBreakpoint" | "se
 
 async function compileMod(): Promise<void> {
   if (!modSource.value.trim()) {
-    modError.value = "Write some C source for the mod module first.";
+    modError.value = "Write some C source for the mod module first";
     return;
   }
   modBusy.value = true;
@@ -1045,7 +1045,7 @@ async function compileMod(): Promise<void> {
     modResult.value = response;
     if (response.success) {
       modInjectPath.value = response.path;
-      modNotice.value = `Compiled ${response.name}.so (${formatFileSize(response.sizeBytes)}) with ${response.compiler}.`;
+      modNotice.value = `Compiled ${response.name}.so (${formatFileSize(response.sizeBytes)}) with ${response.compiler}`;
     } else {
       modError.value = `Compile failed (exit ${response.exitCode}): ${response.diagnostics}`;
     }
@@ -1059,12 +1059,12 @@ async function compileMod(): Promise<void> {
 async function injectMod(): Promise<void> {
   const pid = parsePositivePid(modInjectPid.value);
   if (pid === null) {
-    modError.value = "Enter a positive process id for injection.";
+    modError.value = "Enter a positive process id for injection";
     return;
   }
   const path = modInjectPath.value.trim() || modResult.value?.path || "";
   if (!path) {
-    modError.value = "Compile a mod or enter a .so path first.";
+    modError.value = "Compile a mod or enter a .so path first";
     return;
   }
   modBusy.value = true;
@@ -1072,7 +1072,7 @@ async function injectMod(): Promise<void> {
   modNotice.value = "";
   try {
     const response = await call<ModInjectResponse>("mod.inject", { pid, path });
-    modNotice.value = `Injected ${response.libraryPath} into pid ${response.pid} (dlopen handle ${response.handle}).`;
+    modNotice.value = `Injected ${response.libraryPath} into pid ${response.pid} (dlopen handle ${response.handle})`;
   } catch (error) {
     modError.value = errorMessage(error);
   } finally {
@@ -1087,7 +1087,7 @@ function resetPeView(): void {
 async function openPeBinary(pathOverride?: string): Promise<void> {
   const path = (pathOverride ?? pePathInput.value).trim();
   if (!path) {
-    peError.value = "Enter a local PE .exe/.dll path first.";
+    peError.value = "Enter a local PE .exe/.dll path first";
     return;
   }
   pePathInput.value = path;
@@ -1154,7 +1154,7 @@ function downloadSelectedNative(): void {
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  nativeDetailNotice.value = `Downloaded ${baseName}.txt.`;
+  nativeDetailNotice.value = `Downloaded ${baseName}.txt`;
   nativeDetailError.value = "";
 }
 
@@ -1201,17 +1201,15 @@ onBeforeUnmount(() => {
 <template>
   <section class="decompiler">
     <header class="view-intro">
-      <p class="eyebrow">M3–M5 · managed .NET + native ELF decompiler workbench</p>
-      <h2>Managed &amp; native binary explorer</h2>
+      <h2>Binary explorer</h2>
       <p class="lede">
         Open a local .NET assembly (for example a game's
         <code>Managed/Assembly-CSharp.dll</code>) or a native x86-64 ELF
-        executable / <code>.so</code>. GameBench can discover candidates directly
-        from the running game. Managed assemblies support type/method browsing,
-        C# pseudocode, xrefs, in-app Roslyn edit/compile, patching with backups and
-        revert; native ELF files get ELF metadata, symbol/function recovery,
-        CFG/xrefs/strings, pseudo-C with explicit unsupported fallback, and
-        assembly listing.
+        executable or <code>.so</code>, or discover candidates from a running
+        game. Managed assemblies support type and method browsing, C# pseudocode,
+        xrefs, edit and compile, and patching with backups and revert. Native ELF
+        files get metadata, function recovery, CFG, xrefs, strings, pseudo-C and
+        an assembly listing.
       </p>
     </header>
 
@@ -1221,10 +1219,10 @@ onBeforeUnmount(() => {
           <div>
             <h3>Open from a running game</h3>
             <p class="muted game-source-lede">
-              Pick the game process instead of remembering paths: GameBench resolves
-              its executable, game folder, mapped DLL/EXE files and Unity
-              <code>Managed</code> folder, then probes each candidate for managed
-              .NET metadata. Click a managed assembly to open it here.
+              Pick the running game instead of remembering paths. GameBench
+              resolves its executable, game folder, mapped DLL/EXE files and
+              Unity <code>Managed</code> folder, then probes each candidate for
+              .NET metadata. Click a managed assembly to open it.
             </p>
           </div>
           <button
@@ -1299,11 +1297,10 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="discovery.il2cppLikely" class="warn-banner">
             <strong>Unity IL2CPP / native runtime detected.</strong>
-            This game has no managed .NET <code>Managed/*.dll</code> folder — it uses
-            <code>GameAssembly.so</code> + <code>il2cpp_data</code>. Managed .NET
-            decompilation does not apply; open native ELF candidates
-            (<code>GameAssembly.so</code>, the game executable) in the native ELF
-            workbench below for function/CFG/assembly/pseudo-C analysis.
+            This game has no managed <code>Managed/*.dll</code> folder and uses
+            <code>GameAssembly.so</code> + <code>il2cpp_data</code>. Open native
+            ELF candidates below for function, CFG, assembly and pseudo-C
+            analysis.
           </p>
           <p v-else-if="discovery.managedCount === 0" class="muted hint">
             No managed .NET assemblies were found for this process. If this is a
@@ -1453,13 +1450,12 @@ onBeforeUnmount(() => {
     <article class="card native-loader-card">
       <div class="card-head">
         <div>
-          <h3>Native ELF workbench (M5)</h3>
+          <h3>Native ELF workbench</h3>
           <p class="muted native-lede">
             Open a Linux x86-64 ELF executable or shared object. GameBench reads
-            ELF sections/segments/symbols/imports/relocations/strings, recovers
-            functions and CFG with a deterministic x86-64 decoder, lifts common
-            instructions to pseudo-C, and falls back to annotated assembly for
-            unsupported operations.
+            sections, segments, symbols, imports, relocations and strings,
+            recovers functions and CFG, lifts common instructions to pseudo-C,
+            and falls back to annotated assembly for unsupported operations.
           </p>
         </div>
       </div>
@@ -1524,12 +1520,12 @@ onBeforeUnmount(() => {
     <article class="card native-loader-card pe-card">
       <div class="card-head">
         <div>
-          <h3>PE analysis &amp; patching (M7)</h3>
+          <h3>PE analysis &amp; patching</h3>
           <p class="muted native-lede">
-            Open a PE32+ x86-64 executable/DLL (for example a Wine/Proton game
-            binary). Parses sections, entry RVA/VA, imports/IAT, exports,
-            strings, and decodes the entry-point instructions; patches map from
-            VA to executable file offsets with backups/journal.
+            Open a PE32+ x86-64 executable or DLL (for example a Wine/Proton game
+            binary). Parses sections, entry RVA/VA, imports/IAT, exports, strings
+            and entry-point instructions; patches map from VA to executable file
+            offsets with backups and a journal.
           </p>
         </div>
       </div>
@@ -1631,7 +1627,7 @@ onBeforeUnmount(() => {
           <input
             v-model="nativeFunctionFilter"
             type="text"
-            placeholder="filter name or address…"
+            placeholder="Filter by name or address"
             :disabled="busy"
             spellcheck="false"
             @keyup.enter="loadNativeFunctions(true)"
@@ -1793,7 +1789,7 @@ onBeforeUnmount(() => {
           <input
             v-model="nativeStringFilter"
             type="text"
-            placeholder="filter .rodata strings…"
+            placeholder="Filter strings"
             :disabled="busy"
             spellcheck="false"
             @keyup.enter="loadNativeStrings(true)"
@@ -1822,12 +1818,11 @@ onBeforeUnmount(() => {
       <article class="card m6-card">
         <div class="card-head">
           <div>
-            <h3>Native patch &amp; journal (M6)</h3>
+            <h3>Native patch &amp; journal</h3>
             <p class="muted m6-lede">
               Patch executable bytes with a small assembler or raw hex. Target a
-              native ELF/PE file on disk (backup + journal + hash-guarded revert)
-              or live process memory via ptrace. Single-player/offline use only;
-              keep backups.
+              native ELF/PE file on disk (backup, journal, hash-guarded revert) or
+              live process memory via ptrace. For single-player and offline use.
             </p>
           </div>
           <button class="ghost small" :disabled="busy" @click="loadNativePatches">
@@ -1932,12 +1927,12 @@ onBeforeUnmount(() => {
       <article class="card m6-card">
         <div class="card-head">
           <div>
-            <h3>Live ptrace debugger (M6)</h3>
+            <h3>Live ptrace debugger</h3>
             <p class="muted m6-lede">
-              Software breakpoints (INT3), single-step, register view, hardware
-              write watchpoint (DR0/DR7). Best-effort single-thread focus; ptrace
-              permissions follow Linux yama rules. Attach stops the selected
-              thread; detach resumes it.
+              Software breakpoints (INT3), single-step, register view and a
+              hardware write watchpoint (DR0/DR7). Best-effort single-thread
+              focus; ptrace permissions follow Linux yama rules. Attach stops the
+              selected thread; detach resumes it.
             </p>
           </div>
           <span v-if="debugSessionId" class="chip chip-ok mono">{{ debugSessionId }}</span>
@@ -2005,12 +2000,12 @@ onBeforeUnmount(() => {
       <article class="card m6-card">
         <div class="card-head">
           <div>
-            <h3>Native mod module compile &amp; inject (M6)</h3>
+            <h3>Native mod compile &amp; inject</h3>
             <p class="muted m6-lede">
-              Compiles a C source to a shared library with the system compiler
-              (gcc/clang) into your local data directory, then injects it into a
+              Compiles C source to a shared library with the system compiler
+              (gcc/clang) in the local data directory, then injects it into a
               stopped target via ptrace remote <code>dlopen</code>. Constructors
-              run in the target process. Single-player/offline only.
+              run in the target process. For single-player and offline use.
             </p>
           </div>
           <button class="ghost small" :disabled="busy" @click="useDiscoveredPid('mod')">Use game pid</button>
@@ -2118,7 +2113,7 @@ onBeforeUnmount(() => {
             <input
               v-model="typeFilter"
               type="text"
-              placeholder="filter types…"
+              placeholder="Filter types"
               :disabled="busy"
               spellcheck="false"
               @keyup.enter="loadTypes(true)"
@@ -2255,11 +2250,11 @@ onBeforeUnmount(() => {
           <div v-if="editOpen" class="pane editor-pane">
             <h4>Edit &amp; compile C# method</h4>
             <p class="muted hint">
-              Edit the full method declaration and body. Only this method body is
+              Edit the full method declaration and body. Only this method is
               compiled against a generated stub of
               <code>{{ decompiled.declaringType }}</code>, then written into the
-              DLL on disk. A backup of the original DLL is saved in the local data
-              directory before applying.
+              DLL on disk. The original DLL is backed up in the local data
+              directory first.
             </p>
             <textarea
               v-model="editSource"
@@ -2296,7 +2291,7 @@ onBeforeUnmount(() => {
             <p v-if="patchError" class="error">{{ patchError }}</p>
             <div v-if="preview" class="compile-result">
               <p :class="preview.success ? 'ok' : 'error'">
-                {{ preview.success ? "Compile succeeded — ready to apply." : "Compile failed." }}
+                {{ preview.success ? "Compile succeeded — ready to apply" : "Compile failed" }}
               </p>
               <ul v-if="preview.diagnostics.length" class="diagnostic-list">
                 <li v-for="(diagnostic, index) in preview.diagnostics" :key="index">
@@ -2319,7 +2314,7 @@ onBeforeUnmount(() => {
             </div>
             <p class="muted hint">
               Linking stores the assembly path and metadata token on the watch
-              entry (and in saved tables), so the Watchlist tab can jump back to
+              entry and in saved tables, so the Watchlist tab can jump back to
               this method.
             </p>
             <p v-if="linkNotice" class="ok notice">{{ linkNotice }}</p>
@@ -2448,47 +2443,39 @@ onBeforeUnmount(() => {
 }
 
 .view-intro {
-  margin-bottom: 20px;
+  margin: 0 0 24px;
 }
 
 .view-intro h2 {
   margin: 0 0 8px;
-  font-size: clamp(1.5rem, 2.4vw, 1.9rem);
-  letter-spacing: -0.02em;
-}
-
-.eyebrow {
-  margin: 0 0 6px;
-  font-size: 0.75rem;
-  font-weight: 650;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #4a62b8;
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 .lede {
   max-width: 760px;
   margin: 0;
-  color: #52607a;
+  color: var(--text-2);
+  font-size: 14px;
 }
 
 .card {
-  padding: 20px 22px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.74);
-  box-shadow: 0 14px 40px rgba(30, 41, 59, 0.06);
-  backdrop-filter: blur(12px);
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
 }
 
 .assembly-card {
-  margin-bottom: 18px;
+  margin-bottom: 20px;
 }
 
 .game-source {
-  padding-bottom: 14px;
+  padding-bottom: 16px;
   margin-bottom: 4px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.28);
+  border-bottom: 1px solid var(--border);
 }
 
 .game-source-head {
@@ -2505,15 +2492,15 @@ onBeforeUnmount(() => {
 .game-source-lede {
   margin: 0;
   max-width: 700px;
-  font-size: 0.84rem;
+  font-size: 13px;
 }
 
 .game-process-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px;
-  margin-top: 10px;
+  gap: 12px;
+  margin-top: 16px;
 }
 
 .game-process-select {
@@ -2529,9 +2516,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-top: 8px;
-  font-size: 0.8rem;
-  color: #52607a;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--text-2);
   cursor: pointer;
 }
 
@@ -2540,42 +2527,43 @@ onBeforeUnmount(() => {
   margin: 2px 0 0;
   padding: 0;
   flex: 0 0 auto;
+  accent-color: var(--accent);
 }
 
 .discovery-box {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid rgba(79, 110, 247, 0.26);
-  border-radius: 10px;
-  background: rgba(79, 110, 247, 0.05);
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
 }
 
 .discovery-summary {
-  font-size: 0.84rem;
+  font-size: 13px;
   display: grid;
-  gap: 2px;
+  gap: 4px;
 }
 
 .discovery-path,
 .candidate-path {
-  font-size: 0.74rem;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .candidate-list {
   display: grid;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .candidate-row {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.5);
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
 }
 
 .candidate-main {
@@ -2584,53 +2572,55 @@ onBeforeUnmount(() => {
 }
 
 .candidate-name {
-  font-size: 0.84rem;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
 .candidate-meta {
-  margin-top: 2px;
-  font-size: 0.76rem;
+  margin-top: 4px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .warn-banner {
-  margin: 10px 0 0;
-  padding: 9px 11px;
-  border: 1px solid rgba(217, 119, 6, 0.45);
-  border-radius: 9px;
-  background: rgba(245, 158, 11, 0.12);
-  color: #92400e;
-  font-size: 0.82rem;
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 13px;
   line-height: 1.5;
 }
 
 .manual-hint {
-  margin: 8px 0 0;
+  margin: 12px 0 0;
 }
 
-.native-loader-card {
-  margin-bottom: 18px;
+.native-loader-card,
+.pe-card {
+  margin-bottom: 20px;
 }
 
 .native-lede {
   margin: 0;
   max-width: 760px;
-  font-size: 0.84rem;
+  font-size: 13px;
 }
 
 .native-info {
-  margin-top: 12px;
+  margin-top: 16px;
 }
 
 .import-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .native-workbench {
-  margin-bottom: 18px;
+  margin-bottom: 20px;
 }
 
 .native-function-list {
@@ -2639,17 +2629,17 @@ onBeforeUnmount(() => {
 }
 
 .native-meta-line {
-  font-size: 0.8rem;
+  font-size: 13px;
   line-height: 1.6;
 }
 
 .native-ref-chip {
   display: inline-block;
   margin: 2px 4px 2px 0;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: rgba(148, 163, 184, 0.14);
-  font-size: 0.74rem;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
@@ -2659,7 +2649,7 @@ onBeforeUnmount(() => {
 }
 
 .native-unsupported-row td {
-  background: rgba(245, 158, 11, 0.13);
+  background: var(--warn-soft);
 }
 
 .native-strings-list {
@@ -2667,18 +2657,18 @@ onBeforeUnmount(() => {
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 5px;
+  gap: 4px;
   max-height: 280px;
   overflow: auto;
-  font-size: 0.78rem;
+  font-size: 12px;
 }
 
 .native-strings-list li {
   display: flex;
-  gap: 10px;
-  padding: 4px 7px;
-  border-radius: 7px;
-  background: rgba(148, 163, 184, 0.08);
+  gap: 12px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
 }
 
 .native-string-value {
@@ -2687,8 +2677,8 @@ onBeforeUnmount(() => {
 
 .m6-panels {
   display: grid;
-  gap: 18px;
-  margin-bottom: 18px;
+  gap: 20px;
+  margin-bottom: 20px;
 }
 
 .m6-card {
@@ -2698,15 +2688,15 @@ onBeforeUnmount(() => {
 .m6-lede {
   margin: 0;
   max-width: 800px;
-  font-size: 0.82rem;
+  font-size: 13px;
 }
 
 .m6-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px;
-  margin-top: 10px;
+  gap: 12px;
+  margin-top: 12px;
 }
 
 .m6-row-end {
@@ -2716,11 +2706,11 @@ onBeforeUnmount(() => {
 .m6-inline {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .m6-inline input {
-  width: 110px;
+  width: 112px;
 }
 
 .m6-toggle {
@@ -2729,13 +2719,13 @@ onBeforeUnmount(() => {
 }
 
 .m6-preview {
-  margin: 10px 0 0;
-  font-size: 0.8rem;
+  margin: 12px 0 0;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .m6-diagnostics {
-  margin-top: 10px;
+  margin-top: 12px;
   max-height: 220px;
 }
 
@@ -2746,16 +2736,12 @@ onBeforeUnmount(() => {
 .register-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 10px;
+  gap: 4px;
+  margin-top: 12px;
 }
 
 .register-chip {
-  font-size: 0.72rem;
-}
-
-.pe-card {
-  margin-bottom: 18px;
+  font-size: 12px;
 }
 
 .open-row,
@@ -2765,11 +2751,11 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px;
+  gap: 12px;
 }
 
 .search-row {
-  margin-top: 14px;
+  margin-top: 16px;
 }
 
 .grow {
@@ -2778,29 +2764,32 @@ onBeforeUnmount(() => {
 
 .field {
   display: block;
-  margin: 0 0 6px;
-  font-size: 0.74rem;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  color: #75839c;
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
 }
 
-input,
+input:not([type="checkbox"]),
 select {
   width: 100%;
-  padding: 9px 11px;
-  border: 1px solid rgba(148, 163, 184, 0.5);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.8);
-  color: inherit;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
   outline: none;
-  font: inherit;
+  transition: border-color 140ms var(--ease);
 }
 
-input:focus,
+input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+
+input:not([type="checkbox"]):focus,
 select:focus {
-  border-color: #4f6ef7;
-  box-shadow: 0 0 0 3px rgba(79, 110, 247, 0.15);
+  border-color: var(--accent);
 }
 
 .filter-row input {
@@ -2808,81 +2797,96 @@ select:focus {
 }
 
 .filter-row {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
   flex-wrap: nowrap;
 }
 
 button {
   cursor: pointer;
   border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 8px 14px;
-  font: inherit;
-  font-weight: 600;
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
   transition:
-    background 0.15s ease,
-    border-color 0.15s ease,
-    opacity 0.15s ease;
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease);
 }
 
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 button.small {
-  padding: 5px 9px;
-  font-size: 0.78rem;
-  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-control);
 }
 
 .primary {
-  background: #4f6ef7;
-  color: #fff;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+  border-color: var(--primary-bg);
 }
 
 .primary:hover:not(:disabled) {
-  background: #3f5de8;
+  background: var(--primary-bg-hover);
+  border-color: var(--primary-bg-hover);
 }
 
 .ghost {
   background: transparent;
-  color: inherit;
-  border-color: rgba(148, 163, 184, 0.5);
+  color: var(--text-2);
+  border-color: var(--border-strong);
 }
 
 .ghost:hover:not(:disabled) {
-  border-color: #4f6ef7;
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .ghost.danger {
-  color: #b42318;
-  border-color: rgba(180, 35, 24, 0.4);
+  color: var(--danger);
+  border-color: var(--border);
+}
+
+.ghost.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
 }
 
 .muted {
-  color: #62708a;
-  font-size: 0.86rem;
+  color: var(--text-2);
+  font-size: 13px;
 }
 
 .mono {
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .error {
-  margin: 10px 0 0;
-  color: #b42318;
-  font-size: 0.86rem;
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.ok {
+  color: var(--ok);
 }
 
 .assembly-info {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 8px 16px;
-  margin-top: 14px;
-  font-size: 0.82rem;
+  gap: 12px 16px;
+  margin-top: 16px;
+  font-size: 13px;
 }
 
 .assembly-info div {
@@ -2891,25 +2895,25 @@ button.small {
 
 .label {
   display: block;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #75839c;
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3);
 }
 
 .path-text {
   overflow-wrap: anywhere;
-  font-size: 0.75rem;
+  font-size: 12px;
 }
 
 .search-summary {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
 }
 
 .workbench {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: 18px;
+  gap: 20px;
 }
 
 .browser-card,
@@ -2925,22 +2929,21 @@ button.small {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 h3 {
   margin: 0;
-  font-size: 1rem;
-  letter-spacing: -0.01em;
+  font-size: 16px;
+  font-weight: 500;
 }
 
 h4 {
-  margin: 14px 0 8px;
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #75839c;
+  margin: 16px 0 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
 }
 
 .result-section {
@@ -2968,39 +2971,46 @@ h4 {
   align-items: flex-start;
   gap: 2px;
   width: 100%;
-  padding: 7px 9px;
+  padding: 8px 12px;
   text-align: left;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: inherit;
-  font-weight: 500;
+  color: var(--text);
+  font-weight: 400;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease);
 }
 
 .list-item:hover:not(:disabled) {
-  background: rgba(79, 110, 247, 0.08);
+  background: var(--surface-2);
 }
 
 .list-item.active {
-  border-color: rgba(79, 110, 247, 0.45);
-  background: rgba(79, 110, 247, 0.12);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .item-main {
-  font-size: 0.82rem;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
+.item-main.mono {
+  font-size: 12px;
+}
+
 .item-meta {
-  font-size: 0.72rem;
-  color: #75839c;
+  font-size: 12px;
+  color: var(--text-3);
   overflow-wrap: anywhere;
 }
 
 .type-head {
   display: flex;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .type-meta {
@@ -3008,20 +3018,22 @@ h4 {
 }
 
 .fields-box {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 .field-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .field-chip {
-  padding: 3px 7px;
-  border-radius: 6px;
-  background: rgba(148, 163, 184, 0.14);
-  font-size: 0.74rem;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .output-head {
@@ -3037,74 +3049,96 @@ h4 {
 }
 
 .chip {
-  padding: 5px 10px;
-  border-radius: 999px;
-  font-size: 0.74rem;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .chip-ok {
-  background: rgba(16, 185, 129, 0.16);
-  color: #087e5d;
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .chip-warn {
-  background: rgba(245, 158, 11, 0.18);
-  color: #92400e;
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .pane {
-  margin-top: 14px;
+  margin-top: 16px;
+}
+
+.pane > h4:first-child {
+  margin-top: 0;
 }
 
 .code-block {
-  margin: 0;
-  padding: 12px 14px;
+  margin: 8px 0 0;
+  padding: 12px 16px;
   max-height: 380px;
   overflow: auto;
-  border-radius: 10px;
-  background: #121a2d;
-  color: #dbe4ff;
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 0.8rem;
-  line-height: 1.48;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-control);
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
   white-space: pre;
 }
 
 .hint {
-  margin: 6px 0 0;
-  font-size: 0.78rem;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.hint code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--text);
 }
 
 .il-wrap {
+  margin-top: 8px;
   max-height: 320px;
   overflow: auto;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
 }
 
 .il-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.8rem;
+  font-size: 12px;
 }
 
 .il-table th,
 .il-table td {
-  padding: 6px 9px;
+  padding: 8px 12px;
   text-align: left;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  border-bottom: 1px solid var(--border);
 }
 
 .il-table th {
   position: sticky;
   top: 0;
-  background: rgba(255, 255, 255, 0.94);
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #75839c;
+  background: var(--surface-2);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.il-table tbody tr:hover td {
+  background: var(--surface-2);
 }
 
 .il-table tbody tr:last-child td {
@@ -3112,43 +3146,55 @@ h4 {
 }
 
 .xref-list {
-  margin: 0;
-  padding-left: 18px;
+  margin: 8px 0 0;
+  padding-left: 20px;
   display: grid;
-  gap: 6px;
-  font-size: 0.82rem;
+  gap: 8px;
+  font-size: 13px;
 }
 
 .link-button {
   border: none;
   padding: 0;
+  border-radius: 0;
   background: transparent;
-  color: #4f6ef7;
+  color: var(--accent-ink);
   text-align: left;
-  text-decoration: underline;
+  text-decoration: none;
   font-weight: 500;
 }
 
-.editor-pane {
-  padding: 12px 14px;
-  border: 1px solid rgba(79, 110, 247, 0.25);
-  border-radius: 10px;
-  background: rgba(79, 110, 247, 0.05);
+.link-button:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+}
+
+.editor-pane,
+.link-pane {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
 }
 
 .source-editor {
   width: 100%;
-  box-sizing: border-box;
   margin-top: 8px;
-  padding: 10px 12px;
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  border-radius: 9px;
-  background: #121a2d;
-  color: #dbe4ff;
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 0.8rem;
-  line-height: 1.5;
+  padding: 12px;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-control);
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
   resize: vertical;
+  outline: none;
+  transition: border-color 140ms var(--ease);
+}
+
+.source-editor:focus {
+  border-color: var(--accent);
 }
 
 .editor-row {
@@ -3156,7 +3202,7 @@ h4 {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .edit-note {
@@ -3164,34 +3210,31 @@ h4 {
 }
 
 .compile-result {
-  margin-top: 10px;
-  font-size: 0.84rem;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.compile-result p {
+  margin: 0;
 }
 
 .diagnostic-list {
-  margin: 6px 0 0;
-  padding-left: 18px;
+  margin: 8px 0 0;
+  padding-left: 20px;
   display: grid;
   gap: 4px;
-  font-size: 0.8rem;
+  font-size: 12px;
 }
 
 .pane-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .pane-head h4 {
-  margin-bottom: 0;
-}
-
-.link-pane {
-  padding: 12px 14px;
-  border: 1px solid rgba(79, 110, 247, 0.25);
-  border-radius: 10px;
-  background: rgba(79, 110, 247, 0.05);
+  margin: 0;
 }
 
 .watch-link-list {
@@ -3205,15 +3248,16 @@ h4 {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  border-radius: 9px;
-  font-size: 0.82rem;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font-size: 13px;
 }
 
 .linked-current {
-  margin-top: 3px;
-  font-size: 0.76rem;
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 .patch-list {
@@ -3229,9 +3273,10 @@ h4 {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 11px;
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  border-radius: 9px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
 }
 
 .patch-main {
@@ -3239,92 +3284,30 @@ h4 {
 }
 
 .patch-signature {
-  margin-left: 6px;
-  font-size: 0.8rem;
+  margin-left: 8px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .patch-meta,
 .patch-backup {
-  margin-top: 3px;
-  font-size: 0.76rem;
+  margin-top: 4px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
+.notice {
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
 .empty {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
 }
 
 @media (max-width: 860px) {
   .workbench {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  .eyebrow {
-    color: #9db0ff;
-  }
-
-  .lede,
-  .muted,
-  .field,
-  .item-meta,
-  .type-meta,
-  .hint {
-    color: #9aa8c2;
-  }
-
-  .card {
-    background: rgba(20, 27, 45, 0.72);
-    border-color: rgba(122, 140, 175, 0.25);
-    box-shadow: 0 14px 44px rgba(0, 0, 0, 0.28);
-  }
-
-  input,
-  select,
-  .field-chip,
-  .il-table th {
-    background: rgba(12, 17, 29, 0.7);
-    border-color: rgba(122, 140, 175, 0.35);
-  }
-
-  .il-table th {
-    background: rgba(16, 23, 39, 0.95);
-  }
-
-  .il-table th,
-  .il-table td {
-    border-color: rgba(122, 140, 175, 0.22);
-  }
-
-  .il-wrap {
-    border-color: rgba(122, 140, 175, 0.3);
-  }
-
-  .ghost {
-    border-color: rgba(122, 140, 175, 0.4);
-  }
-
-  .ghost.danger {
-    color: #fca5a5;
-    border-color: rgba(252, 165, 165, 0.4);
-  }
-
-  .chip-ok {
-    color: #6ee7b7;
-  }
-
-  .chip-warn {
-    color: #fcd34d;
-  }
-
-  .error {
-    color: #fca5a5;
-  }
-
-  .link-button {
-    color: #9db0ff;
   }
 }
 </style>

@@ -759,7 +759,7 @@ async function smartScan(): Promise<void> {
       `Smart scan ran ${response.groups.length} candidate encoding` +
       `${response.groups.length === 1 ? "" : "s"} in ${response.elapsedMs} ms. ` +
       "Change the value in-game, then press Refresh values: every candidate group is refreshed and groups with changed hits are highlighted. " +
-      "Quick refine buttons apply across all groups; click a group card to inspect its hits.";
+      "Quick refine buttons apply across all groups; click a group card to inspect its hits";
   } catch (error) {
     scanError.value = errorMessage(error);
   } finally {
@@ -809,7 +809,7 @@ async function refineAllGroups(): Promise<void> {
       }
       loadSmartGroupIntoView(activeSmartIndex.value);
     }
-    refreshNotice.value = `Refined ${updated} candidate group${updated === 1 ? "" : "s"} with ${compare.value}: ${surviving} group${surviving === 1 ? "" : "s"} still have hits.`;
+    refreshNotice.value = `Refined ${updated} candidate group${updated === 1 ? "" : "s"} with ${compare.value}: ${surviving} group${surviving === 1 ? "" : "s"} still have hits`;
     if (firstError) scanError.value = firstError;
   } catch (error) {
     scanError.value = errorMessage(error);
@@ -877,10 +877,10 @@ async function refreshAllGroups(): Promise<void> {
         ? `Refreshed ${updated} candidate group${updated === 1 ? "" : "s"}: ${changedTotal} value${changedTotal === 1 ? "" : "s"} changed in ${changedGroups} group${changedGroups === 1 ? "" : "s"}` +
           `${unreadableTotal ? `, ${unreadableTotal} unreadable` : ""}. ` +
           (focus
-            ? `Focused "${focus.label}" — inspect its hits or click Changed / Increased to refine all groups.`
+            ? `Focused "${focus.label}" — inspect its hits or click Changed / Increased to refine all groups`
             : "")
         : `Refreshed ${updated} candidate group${updated === 1 ? "" : "s"}: no candidate values changed. ` +
-          "Confirm you attached to Go Next.x86_64, change the value in-game after the scan, then press Refresh values again (or rescan for a rarer value).";
+          "Confirm you attached to Go Next.x86_64, change the value in-game after the scan, then press Refresh values again (or rescan for a rarer value)";
   } catch (error) {
     refreshError.value = errorMessage(error);
   } finally {
@@ -916,7 +916,7 @@ async function undoAllGroups(): Promise<void> {
       }
       loadSmartGroupIntoView(activeSmartIndex.value);
     }
-    refreshNotice.value = `Undid the last refine in ${undone} candidate group${undone === 1 ? "" : "s"}.`;
+    refreshNotice.value = `Undid the last refine in ${undone} candidate group${undone === 1 ? "" : "s"}`;
   } catch (error) {
     scanError.value = errorMessage(error);
   } finally {
@@ -992,7 +992,7 @@ async function refreshValues(): Promise<void> {
     refreshNotice.value =
       `Re-read ${response.hitCount} live hit${response.hitCount === 1 ? "" : "s"}: ` +
       `${changedCount} changed, ${response.unreadableCount ?? 0} unreadable. ` +
-      "Changed rows are highlighted; refine with Changed / Increased / Decreased to narrow.";
+      "Changed rows are highlighted; refine with Changed / Increased / Decreased to narrow";
   } catch (error) {
     refreshError.value = errorMessage(error);
   } finally {
@@ -1020,7 +1020,7 @@ async function undoRefine(): Promise<void> {
       { sessionId: sessionId.value },
     );
     applyResponse(response);
-    refreshNotice.value = `Undid the last refine (${response.hitCount} hit${response.hitCount === 1 ? "" : "s"} restored).`;
+    refreshNotice.value = `Undid the last refine (${response.hitCount} hit${response.hitCount === 1 ? "" : "s"} restored)`;
   } catch (error) {
     scanError.value = errorMessage(error);
   } finally {
@@ -1066,7 +1066,7 @@ async function addWatch(hit: ScannerHit): Promise<void> {
       valueType: scanValueType.value,
       notes: "",
     });
-    watchNotice.value = `Added ${hit.address} to the Watchlist tab.`;
+    watchNotice.value = `Added ${hit.address} to the Watchlist tab`;
   } catch (error) {
     watchError.value = errorMessage(error);
   }
@@ -1079,11 +1079,11 @@ function pointerFromHit(hit: ScannerHit): void {
 
 async function runPointerScan(): Promise<void> {
   if (scanPid.value === null) {
-    pointerError.value = "Scan a process first, then pick a target address.";
+    pointerError.value = "Scan a process first, then pick a target address";
     return;
   }
   if (!pointerTarget.value.trim()) {
-    pointerError.value = "Enter a target address.";
+    pointerError.value = "Enter a target address";
     return;
   }
   pointerBusy.value = true;
@@ -1162,7 +1162,7 @@ async function saveSnapshot(): Promise<void> {
         label: snapshotLabel.value.trim() || undefined,
       },
     );
-    snapshotNotice.value = `Saved '${response.snapshot.label}' (${response.snapshot.entryCount} entries).`;
+    snapshotNotice.value = `Saved '${response.snapshot.label}' (${response.snapshot.entryCount} entries)`;
     snapshotLabel.value = "";
     await loadSnapshots();
     if (!snapshotA.value) snapshotA.value = response.snapshot.id;
@@ -1194,11 +1194,11 @@ async function deleteSnapshot(id: string): Promise<void> {
 
 async function diffSnapshots(): Promise<void> {
   if (!snapshotA.value || !snapshotB.value) {
-    diffError.value = "Pick two snapshots to compare.";
+    diffError.value = "Pick two snapshots to compare";
     return;
   }
   if (snapshotA.value === snapshotB.value) {
-    diffError.value = "Pick two different snapshots.";
+    diffError.value = "Pick two different snapshots";
     return;
   }
   diffBusy.value = true;
@@ -1314,24 +1314,22 @@ onBeforeUnmount(() => {
 <template>
   <section class="scanner">
     <header class="view-intro">
-      <p class="eyebrow">M1/M2 · memory scanner</p>
-      <h2>Process memory scanner</h2>
+      <h2>Memory scanner</h2>
       <p class="lede">
-        Attach to a local Linux process, then find values without guessing the
-        storage type: <strong>Smart scan</strong> tries all plausible encodings
-        of your displayed value at once (int, float/double, percentage ranges,
-        scaled int), and <strong>Refresh values</strong> / quick refine act across
-        every candidate group so the real representation reveals itself. Regular
-        typed/string/pattern scans, ranges and undo remain available.
+        Attach to a local Linux process and find values without guessing the
+        storage type. <strong>Smart scan</strong> tries every plausible encoding
+        at once; <strong>Refresh values</strong> and quick refine act across all
+        candidate groups. Typed, string, byte-pattern and range scans stay
+        available below.
       </p>
     </header>
 
     <div class="scanner-grid">
       <article class="card">
         <div class="card-head">
-          <h3>1 · Process</h3>
+          <h3>1. Process</h3>
           <button class="ghost" :disabled="busy" @click="loadProcesses()">
-            Refresh list
+            Refresh
           </button>
         </div>
 
@@ -1375,15 +1373,13 @@ onBeforeUnmount(() => {
         </p>
 
         <p class="muted hint">
-          Game running but missing? Press Refresh (the list auto-refreshes every
-          5s). Likely game processes are sorted to the top; Steam/Proton
-          launcher helpers (<code>reaper</code>, pressure-vessel, srt-bwrap, …)
-          are hidden by default because their command lines also contain the game
-          path — tick <strong>Show launcher helpers</strong> if you need them.
-          Filtering matches display name, executable, command line and pid. If
-          scans report permission denied on Linux, run
-          <code>sudo sysctl kernel.yama.ptrace_scope=0</code> (or grant
-          <code>CAP_SYS_PTRACE</code>).
+          Game running but missing? Refresh the list (it auto-refreshes every
+          5s). Likely game processes sort first; launcher helpers such as Steam
+          reaper, pressure-vessel and srt-bwrap are hidden unless you tick
+          <strong>Show launcher helpers</strong>. Filtering matches name,
+          executable, command line and pid. If scans report permission denied on
+          Linux, run <code>sudo sysctl kernel.yama.ptrace_scope=0</code> or grant
+          <code>CAP_SYS_PTRACE</code>.
         </p>
 
         <div class="actions">
@@ -1411,7 +1407,7 @@ onBeforeUnmount(() => {
 
       <article class="card">
         <div class="card-head">
-          <h3>2 · Scan</h3>
+          <h3>2. Scan</h3>
           <button
             v-if="sessionId"
             class="ghost"
@@ -1478,17 +1474,13 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p class="muted hint">
-          <strong>Writable only</strong> scans heap/stack/data and skips code and
-          read-only data, which removes most false hits for mutable values like
-          health, ammo, gold or timers. Switch to <strong>All readable memory</strong>
-          for string constants/byte patterns that live in read-only sections.
-          Numeric values accept a plain number, <strong>percent syntax</strong>
-          (<code>37%</code> → int <code>37</code> or float <code>0.37</code>
-          depending on type), or an inclusive <strong>range</strong>
-          (<code>36.5..37.5</code>) for rounded/sliding values.
-          <strong>Max hits</strong> defaults to 50,000: common values (like 35)
-          can match many addresses, and anything beyond the cap is dropped
-          before refine, so raise it to 100,000 if a scan reports truncation.
+          <strong>Writable only</strong> skips code and read-only data, removing
+          most false hits for mutable values like health, ammo, gold or timers.
+          Use <strong>All readable memory</strong> for string constants and byte
+          patterns. Numeric values accept a plain number, percentages
+          (<code>37%</code>) or an inclusive range (<code>36.5..37.5</code>).
+          <strong>Max hits</strong> defaults to 50,000; raise it to 100,000 if a
+          scan reports truncation.
         </p>
 
         <div class="actions">
@@ -1533,7 +1525,7 @@ onBeforeUnmount(() => {
           <div class="progress-track">
             <div
               class="progress-fill"
-              :style="{ width: `${progressPercent}%` }"
+              :style="{ transform: `scaleX(${progressPercent / 100})` }"
             ></div>
           </div>
           <span class="progress-label">
@@ -1548,7 +1540,7 @@ onBeforeUnmount(() => {
 
         <div v-if="sessionId" class="refine-box">
           <div class="refine-head">
-            <h4>3 · Refine</h4>
+            <h4>3. Refine</h4>
             <button
               class="ghost small"
               :disabled="!canUndoRefine"
@@ -1562,16 +1554,11 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <p class="muted hint refine-tip">
-            Change the value in-game → click <strong>Refresh values</strong> in
-            Results to see which addresses moved → use a quick refine button to
-            keep only candidates that changed, stayed the same, rose, or fell.
-            For a known new value, choose <strong>Exact</strong> and press
-            <strong>Refine hits</strong>. <strong>Undo refine</strong> steps back.
-            <template v-if="smartGroups.length">
-              With <strong>Smart scan</strong>, Refresh and quick refine apply
-              across every candidate encoding group; the group whose hits change
-              is the correct storage type.
-            </template>
+            Change the value in-game, click <strong>Refresh values</strong>, then
+            pick Changed, Unchanged, Increased or Decreased to keep matching
+            candidates. Choose <strong>Exact</strong> for a known new value.
+            <strong>Undo refine</strong> steps back. With Smart scan, refresh and
+            quick refine apply across every candidate encoding group.
           </p>
           <div class="quick-refine">
             <span class="muted quick-label">Quick refine:</span>
@@ -1677,7 +1664,8 @@ onBeforeUnmount(() => {
               </template>
             </strong>
             <span class="muted">
-              Refresh and quick refine apply to all groups; click one to inspect.
+              Refresh and quick refine apply to all groups; click one to inspect
+              it.
             </span>
           </div>
           <div class="smart-group-grid">
@@ -1715,11 +1703,9 @@ onBeforeUnmount(() => {
             {{ initialTruncated ? "Initial scan" : "Last refine" }} was capped at
             {{ scanMaxResults.toLocaleString() }} hits.
           </strong>
-          Addresses beyond that cap were never stored, so the real gold/health
-          address may be missing and every refine can return 0 results even when
-          the value increased. Click <strong>Undo refine</strong>, raise
-          <strong>Max hits</strong> to 100,000 (or scan for a rarer value), then
-          press <strong>Scan memory</strong> again.
+          Addresses past the cap were dropped, so the real address may be
+          missing. Undo the refine, raise <strong>Max hits</strong> to 100,000
+          (or scan for a rarer value), then scan again.
           <button
             class="small ghost"
             :disabled="busy"
@@ -1937,10 +1923,9 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p class="muted">
-          Save the current numeric scan's addresses and live values to a local
-          checksummed <code>.gbs</code> file, then diff two snapshots to see
-          which addresses changed (for example before/after an action in the
-          game).
+          Save the current numeric scan to a local checksummed <code>.gbs</code>
+          file, then diff two snapshots to see which addresses changed between
+          two points in the game.
         </p>
 
         <div class="scan-inputs">
@@ -2076,69 +2061,542 @@ onBeforeUnmount(() => {
 }
 
 .view-intro {
-  margin-bottom: 20px;
+  margin: 0 0 24px;
 }
 
 .view-intro h2 {
   margin: 0 0 8px;
-  font-size: clamp(1.5rem, 2.4vw, 1.9rem);
-  letter-spacing: -0.02em;
-}
-
-.eyebrow {
-  margin: 0 0 6px;
-  font-size: 0.75rem;
-  font-weight: 650;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #4a62b8;
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 .lede {
   max-width: 720px;
   margin: 0;
-  color: #52607a;
+  color: var(--text-2);
+  font-size: 14px;
 }
 
 .scanner-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+  gap: 20px;
 }
 
-.results-card {
-  grid-column: 1 / -1;
-}
-
+.results-card,
 .wide-card {
   grid-column: 1 / -1;
 }
 
+.card {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 button.small {
-  padding: 5px 9px;
-  font-size: 0.78rem;
-  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-control);
+}
+
+.primary {
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+  border-color: var(--primary-bg);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--primary-bg-hover);
+  border-color: var(--primary-bg-hover);
+}
+
+.ghost {
+  background: transparent;
+  color: var(--text-2);
+  border-color: var(--border-strong);
+}
+
+.ghost:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ghost.danger {
+  color: var(--danger);
+  border-color: var(--border);
+}
+
+.ghost.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.muted {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.field {
+  display: block;
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.select-field {
+  margin-top: 16px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.toggle-row input[type="checkbox"] {
+  width: auto;
+  margin: 2px 0 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+
+.selected-process {
+  margin: 8px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+input:not([type="checkbox"]),
+select {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 140ms var(--ease);
+}
+
+input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+
+select[size] {
+  padding: 4px;
+  min-height: 160px;
+}
+
+select[size] option {
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+input:not([type="checkbox"]):focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.scan-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.scan-inputs > div {
+  min-width: 112px;
+  flex: 0 1 auto;
+}
+
+.scan-inputs .grow {
+  flex: 1 1 180px;
+}
+
+.scan-inputs .max-results {
+  flex: 0 1 100px;
+}
+
+.refine-box {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.refine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.refine-head h4 {
+  margin: 0;
+}
+
+.refine-tip {
+  margin-top: 8px;
+}
+
+.quick-refine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.percent-helper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.smart-groups {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.smart-groups-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.smart-group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.smart-group-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  font-weight: 400;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease);
+}
+
+.smart-group-card:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.smart-group-card.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.smart-group-card.empty {
+  opacity: 0.55;
+}
+
+.smart-group-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.smart-group-meta {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.group-changed {
+  color: var(--ok);
+  font-weight: 500;
+}
+
+.quick-label,
+.quick-note {
+  font-size: 12px;
+}
+
+.result-head-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.region-cell {
+  max-width: 240px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.refine-action {
+  display: flex;
+  align-items: flex-end;
+}
+
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.progress-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--surface-3);
+}
+
+.progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform 120ms linear;
+}
+
+.progress-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-line {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.error {
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.warn-banner {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.warn-banner button {
+  margin-left: 8px;
+}
+
+.zero-box {
+  margin-top: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.zero-box h4 {
+  margin: 0 0 4px;
+  color: var(--text);
+}
+
+.zero-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.hint code,
+.zero-box code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.table-wrap {
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+th,
+td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+tbody tr:hover td {
+  background: var(--surface-2);
+}
+
+tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table-wrap tbody tr.row-changed td {
+  background: var(--ok-soft);
+}
+
+.table-wrap tbody tr.row-changed td:first-child {
+  box-shadow: inset 2px 0 0 var(--ok);
+}
+
+.table-wrap tbody tr.row-changed td:first-child::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 2px;
+  background: var(--ok);
+  vertical-align: 1px;
 }
 
 .row-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
-.notice {
-  margin: 10px 0 0;
-  font-size: 0.86rem;
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.empty {
+  margin: 12px 0 0;
 }
 
 .small-input {
-  flex: 0 1 100px;
-  min-width: 90px;
+  flex: 0 1 104px;
+  min-width: 96px;
 }
 
 .pointer-result,
 .diff-result {
-  margin-top: 14px;
+  margin-top: 16px;
 }
 
 .chain-list {
@@ -2151,13 +2609,13 @@ button.small {
 }
 
 .chain-list li {
-  font-size: 0.82rem;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
 .chain-meta {
-  font-size: 0.76rem;
-  margin-top: 2px;
+  font-size: 12px;
+  margin-top: 4px;
 }
 
 .snapshot-controls {
@@ -2186,7 +2644,7 @@ button.small {
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 6px;
+  gap: 8px;
   max-height: 180px;
   overflow: auto;
 }
@@ -2194,11 +2652,12 @@ button.small {
 .snapshot-list li {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 9px;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 8px;
-  font-size: 0.8rem;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  font-size: 13px;
 }
 
 .snapshot-list li .muted {
@@ -2211,520 +2670,13 @@ button.small {
 }
 
 .diff-result .table-wrap {
-  margin-top: 10px;
-  max-height: 260px;
-}
-
-.card {
-  padding: 20px 22px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.74);
-  box-shadow: 0 14px 40px rgba(30, 41, 59, 0.06);
-  backdrop-filter: blur(12px);
-}
-
-.card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-h3 {
-  margin: 0;
-  font-size: 1.02rem;
-  letter-spacing: -0.01em;
-}
-
-h4 {
-  margin: 0 0 10px;
-  font-size: 0.95rem;
-}
-
-.field {
-  display: block;
-  margin: 10px 0 6px;
-  font-size: 0.76rem;
-  font-weight: 650;
-  color: #75839c;
-}
-
-.select-field {
   margin-top: 12px;
-}
-
-.toggle-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 10px;
-  font-size: 0.8rem;
-  color: #52607a;
-  cursor: pointer;
-}
-
-.toggle-row input[type="checkbox"] {
-  width: auto;
-  margin: 2px 0 0;
-  padding: 0;
-  flex: 0 0 auto;
-}
-
-.selected-process {
-  margin: 8px 0 0;
-  font-size: 0.8rem;
-  overflow-wrap: anywhere;
-}
-
-input,
-select {
-  width: 100%;
-  padding: 9px 11px;
-  border: 1px solid rgba(148, 163, 184, 0.5);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.8);
-  color: inherit;
-  outline: none;
-  font: inherit;
-}
-
-select[size] {
-  padding: 4px;
-  min-height: 160px;
-}
-
-select[size] option {
-  padding: 4px 6px;
-  border-radius: 5px;
-}
-
-input:focus,
-select:focus {
-  border-color: #4f6ef7;
-  box-shadow: 0 0 0 3px rgba(79, 110, 247, 0.15);
-}
-
-button {
-  cursor: pointer;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 8px 14px;
-  font-weight: 600;
-  font: inherit;
-  transition:
-    background 0.15s ease,
-    border-color 0.15s ease,
-    opacity 0.15s ease;
-}
-
-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.primary {
-  background: #4f6ef7;
-  color: #fff;
-}
-
-.primary:hover:not(:disabled) {
-  background: #3f5de8;
-}
-
-.ghost {
-  background: transparent;
-  color: inherit;
-  border-color: rgba(148, 163, 184, 0.5);
-}
-
-.ghost:hover:not(:disabled) {
-  border-color: #4f6ef7;
-}
-
-.ghost.danger {
-  color: #b42318;
-  border-color: rgba(180, 35, 24, 0.4);
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.scan-inputs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: flex-end;
-}
-
-.scan-inputs > div {
-  min-width: 110px;
-  flex: 0 1 auto;
-}
-
-.scan-inputs .grow {
-  flex: 1 1 180px;
-}
-
-.scan-inputs .max-results {
-  flex: 0 1 100px;
-}
-
-.refine-box {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid rgba(148, 163, 184, 0.32);
-}
-
-.refine-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.refine-head h4 {
-  margin: 0;
-}
-
-.refine-tip {
-  margin-top: 8px;
-}
-
-.quick-refine {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 10px 0 2px;
-}
-
-.percent-helper {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 8px 10px;
-  border: 1px solid rgba(79, 110, 247, 0.28);
-  border-radius: 9px;
-  background: rgba(79, 110, 247, 0.06);
-}
-
-.smart-groups {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid rgba(79, 110, 247, 0.28);
-  border-radius: 10px;
-  background: rgba(79, 110, 247, 0.05);
-}
-
-.smart-groups-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.84rem;
-}
-
-.smart-group-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.smart-group-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 8px 10px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.55);
-  color: inherit;
-  text-align: left;
-  font-weight: 500;
-}
-
-.smart-group-card:hover:not(:disabled) {
-  border-color: #4f6ef7;
-}
-
-.smart-group-card.active {
-  border-color: #4f6ef7;
-  box-shadow: 0 0 0 2px rgba(79, 110, 247, 0.18);
-  background: rgba(79, 110, 247, 0.11);
-}
-
-.smart-group-card.empty {
-  opacity: 0.62;
-}
-
-.smart-group-label {
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 0.78rem;
-  overflow-wrap: anywhere;
-}
-
-.smart-group-meta {
-  font-size: 0.74rem;
-  color: #62708a;
-}
-
-.group-changed {
-  color: #087e5d;
-}
-
-.quick-label,
-.quick-note {
-  font-size: 0.78rem;
-}
-
-.result-head-right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
-.region-cell {
-  max-width: 240px;
-  overflow-wrap: anywhere;
-  font-size: 0.78rem;
-}
-
-.table-wrap tbody tr.row-changed td {
-  background: rgba(16, 185, 129, 0.13);
-}
-
-.table-wrap tbody tr.row-changed td:first-child {
-  box-shadow: inset 3px 0 0 #10b981;
-}
-
-.refine-action {
-  display: flex;
-  align-items: flex-end;
-}
-
-.refine-action button {
-  margin-top: 22px;
-}
-
-.progress {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 14px;
-}
-
-.progress-track {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: rgba(148, 163, 184, 0.28);
-}
-
-.progress-fill {
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #4f6ef7, #14b8a6);
-  transition: width 0.12s linear;
-}
-
-.progress-label {
-  font-size: 0.8rem;
-  color: #62708a;
-}
-
-.summary-line {
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-}
-
-.ok {
-  color: #087e5d;
-}
-
-.error {
-  margin: 12px 0 0;
-  color: #b42318;
-  font-size: 0.88rem;
-  overflow-wrap: anywhere;
-}
-
-.muted {
-  color: #62708a;
-  font-size: 0.88rem;
-}
-
-.hint {
-  margin: 12px 0 0;
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
-.warn-banner {
-  margin: 12px 0 0;
-  padding: 10px 12px;
-  border: 1px solid rgba(217, 119, 6, 0.45);
-  border-radius: 9px;
-  background: rgba(245, 158, 11, 0.12);
-  color: #92400e;
-  font-size: 0.84rem;
-  line-height: 1.5;
-}
-
-.warn-banner button {
-  margin-left: 8px;
-}
-
-.zero-box {
-  margin-top: 8px;
-  padding: 12px 14px;
-  border: 1px solid rgba(180, 35, 24, 0.35);
-  border-radius: 10px;
-  background: rgba(239, 68, 68, 0.06);
-}
-
-.zero-box h4 {
-  margin: 0 0 6px;
-  color: #b42318;
-}
-
-.zero-list {
-  margin: 6px 0 0;
-  padding-left: 18px;
-  display: grid;
-  gap: 5px;
-  font-size: 0.82rem;
-  color: #52607a;
-}
-
-.hint code {
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 0.9em;
-  padding: 0.05em 0.3em;
-  border-radius: 4px;
-  background: rgba(79, 110, 247, 0.1);
-}
-
-.table-wrap {
-  max-height: 420px;
-  overflow: auto;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 10px;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.85rem;
-}
-
-th,
-td {
-  padding: 7px 10px;
-  text-align: left;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-}
-
-th {
-  position: sticky;
-  top: 0;
-  background: rgba(255, 255, 255, 0.92);
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #75839c;
-}
-
-tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.mono {
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 0.8rem;
-}
-
-.empty {
-  margin: 8px 0 0;
+  max-height: 260px;
 }
 
 @media (max-width: 760px) {
   .scanner-grid {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  .eyebrow {
-    color: #9db0ff;
-  }
-
-  .lede,
-  .muted,
-  .progress-label,
-  .field,
-  th {
-    color: #9aa8c2;
-  }
-
-  .card {
-    background: rgba(20, 27, 45, 0.72);
-    border-color: rgba(122, 140, 175, 0.25);
-    box-shadow: 0 14px 44px rgba(0, 0, 0, 0.28);
-  }
-
-  input,
-  select,
-  th {
-    background: rgba(12, 17, 29, 0.7);
-    border-color: rgba(122, 140, 175, 0.35);
-  }
-
-  th {
-    background: rgba(16, 23, 39, 0.95);
-  }
-
-  .ghost {
-    border-color: rgba(122, 140, 175, 0.4);
-  }
-
-  .ghost.danger {
-    color: #fca5a5;
-    border-color: rgba(252, 165, 165, 0.4);
-  }
-
-  .ok {
-    color: #6ee7b7;
-  }
-
-  .error {
-    color: #fca5a5;
-  }
-
-  .table-wrap {
-    border-color: rgba(122, 140, 175, 0.3);
-  }
-
-  .snapshot-list li {
-    border-color: rgba(122, 140, 175, 0.28);
-  }
-
-  th,
-  td {
-    border-color: rgba(122, 140, 175, 0.22);
   }
 }
 </style>

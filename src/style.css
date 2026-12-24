@@ -1,13 +1,85 @@
 :root {
-  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 15px;
+  color-scheme: light dark;
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", "JetBrains Mono", ui-monospace, "SFMono-Regular",
+    Consolas, monospace;
+
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eceff4;
+  --surface-3: #e3e8f0;
+  --border: rgba(17, 24, 39, 0.09);
+  --border-strong: rgba(17, 24, 39, 0.18);
+
+  --text: #111827;
+  --text-2: #4b5565;
+  --text-3: #5f6778;
+
+  --accent: #b85f09;
+  --accent-ink: #8f4a06;
+  --accent-soft: rgba(184, 95, 9, 0.1);
+  --accent-border: rgba(184, 95, 9, 0.42);
+
+  --primary-bg: #111827;
+  --primary-bg-hover: #1f2937;
+  --primary-fg: #ffffff;
+
+  --ok: #16a34a;
+  --ok-soft: rgba(22, 163, 74, 0.1);
+  --warn: #92400e;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --danger: #b4241b;
+  --danger-soft: rgba(220, 38, 38, 0.08);
+
+  --code-bg: #0f1218;
+  --code-fg: #dfe4ee;
+  --code-border: rgba(223, 228, 238, 0.1);
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  font-family: var(--font-sans);
+  font-size: 14px;
   line-height: 1.5;
-  color: #1c2333;
-  background:
-    radial-gradient(1100px 600px at 12% -10%, rgba(71, 110, 255, 0.12), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgba(20, 184, 166, 0.1), transparent 55%),
-    #f3f5fa;
+  color: var(--text);
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d14;
+    --surface: #11141c;
+    --surface-2: #1a1e28;
+    --surface-3: #232836;
+    --border: rgba(238, 240, 245, 0.09);
+    --border-strong: rgba(238, 240, 245, 0.17);
+
+    --text: #eef0f5;
+    --text-2: #a3a9b8;
+    --text-3: #858da1;
+
+    --accent: #e9a23b;
+    --accent-ink: #f0b257;
+    --accent-soft: rgba(233, 162, 59, 0.14);
+    --accent-border: rgba(233, 162, 59, 0.45);
+
+    --primary-bg: #eef0f5;
+    --primary-bg-hover: #ffffff;
+    --primary-fg: #0b0d14;
+
+    --ok: #4cc38a;
+    --ok-soft: rgba(76, 195, 138, 0.12);
+    --warn: #e0b055;
+    --warn-soft: rgba(224, 176, 85, 0.12);
+    --danger: #e5484d;
+    --danger-soft: rgba(229, 72, 77, 0.12);
+
+    --code-bg: #07080d;
+    --code-fg: #dfe4ee;
+    --code-border: rgba(238, 240, 245, 0.09);
+  }
 }
 
 * {
@@ -26,16 +98,34 @@ body {
 }
 
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #e6ebf7;
-    background:
-      radial-gradient(1100px 600px at 12% -10%, rgba(71, 110, 255, 0.2), transparent 60%),
-      radial-gradient(900px 500px at 100% 0%, rgba(20, 184, 166, 0.14), transparent 55%),
-      #0f1320;
-  }
+code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--accent-soft);
 }
