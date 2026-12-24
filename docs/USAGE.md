@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.4.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.4.1` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -87,17 +87,29 @@ The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
    The summary shows readable region count and readable bytes; errors (missing process, permission denied) appear
    inline.
 3. **Scan**: choose a value type (`U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
-   `BytePattern`), enter a value and `Max hits` (default 2000, capped at 100000), press `Scan memory`.
+   `BytePattern`), a **Memory scope**, enter a value and `Max hits` (default 2000, capped at 100000), press
+   `Scan memory`.
+   - **Writable only** (default) scans heap/stack/writable data and skips executable/read-only mappings; this
+     removes most false hits for mutable values (health, ammo, gold, timers). Switch to **All readable memory**
+     when searching for string constants or patterns in read-only data.
    - Byte patterns accept hex tokens separated by spaces with wildcards: `DE AD ?? EF`, `48 8B ? 05`.
    - A progress bar streams `scanner.progress` events; `Cancel` calls `scanner.cancel` for the running
      `operationId`.
-   - The results panel shows address/value hits; when `hitCount` exceeds the initial preview, use `Load more`
-     (`scanner.page`) to append pages.
-4. **Refine**: with an active session, choose `Exact`, `Changed`, `Unchanged`, `Increased` or `Decreased`.
-   `Exact` uses the editable value field (pre-filled after the initial scan); the others compare each hit's
-   current value to its value at the previous scan (numeric types only). `Clear results` releases the session.
-5. Typical workflow: scan for a known value (e.g. current health/ammo/gold), change events in-game, refine with
-   `Changed` or `Increased`/`Decreased` until a small address list remains, then snapshot/edit what you need.
+   - The results panel shows address, **Region** (process mapping path or `anon (perms)`), value and actions; when
+     `hitCount` exceeds the initial preview, use `Load more` (`scanner.page`) to append pages.
+4. **See live movement / refine**: with an active session, change the value in-game and press **Refresh values**
+   in the Results card. This re-reads every numeric hit (`scanner.refreshValues`), updates the stored baseline, shows
+   how many values changed, and highlights changed rows in green. Refresh never discards addresses or writes memory.
+   - Use the **Quick refine** buttons (`Changed`, `Unchanged`, `Increased`, `Decreased`) to keep candidates that
+     moved (or stayed) relative to the stored baseline; these need a numeric scan. For a known new value choose
+     **Exact** in the Compare mode select (pre-filled with the last scanned value), edit it and press `Refine hits`.
+   - **Undo refine** restores the previous hit list/baseline and exact value (up to 20 steps per session);
+     `Clear results` releases the session.
+5. Typical workflow: scan for a known current value (e.g. health = 100), switch back to the game and get hit, press
+   **Refresh values** to see which addresses moved, click **Changed** / **Decreased**, repeat; or take a snapshot and
+   diff before/after. Once a small address list remains, use `Watch`, pointer scan, or snapshots.
+   - Tip: if you don't know the current value, scan for a distinctive related number or use snapshots/diff on a
+     narrower candidate set; unknown-initial-value full-memory scans are not implemented yet.
 
 ### 4.1 Watchlist tab — edit, undo, freeze, saved tables
 
@@ -228,7 +240,7 @@ threading notes, and packaging guidance.
 
 ```bash
 dotnet build GameBench.slnx                    # engine + backend + tests
-dotnet test GameBench.slnx                     # 20 engine + 12 backend tests (child process, compiled C# corpus, patch/revert)
+dotnet test GameBench.slnx                     # 21 engine + 13 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -289,6 +301,15 @@ the folder next to the executable first, then the bundled resource directory, th
   use pointer scan). Corrupt snapshot files fail CRC on load/list and are skipped in the listing.
 - **Snapshot/diff says numeric only** — snapshots currently support numeric scan sessions (`U8…F64`), not string
   or byte-pattern sessions.
+- **Writable-only scan returns nothing** — the value may live in read-only data (metadata/rodata) or a mapping
+  without `w`; switch **Memory scope** to `All readable memory`. Time-varying game state (health/ammo/timers) is
+  normally in writable heap/data, so start there.
+- **Refresh values / quick filters are disabled** — they require a numeric scan session (`U8…F64`); for
+  `Utf8String`, `Utf16String` or `BytePattern`, use **Exact** refine. Refresh values reports unreadable hits
+  separately instead of failing the whole scan; permission failures still surface with the yama hints above.
+- **Undo refine says nothing to undo** — history is per scan session (up to 20 steps); a fresh `Scan memory`
+  creates a new session/history. Undo restores the scan's stored values/baseline only; it does not revert writes
+  made to the game process.
 - **Pointer scan returns nothing** — only 8-byte aligned exact pointers in writable readable regions are searched;
   raise depth, check the target address, and remember pointers inside non-writable/module mappings are not
   sources.
@@ -407,5 +428,10 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Decompiler editor/diagnostics/patch-history/watch-link UI, 2 new backend patch tests + link assertions
   (20 engine + 12 backend = 32 tests, incl. executing patched fixture method in a collectible load context and
   hash-checked revert).
+- **M2.1 scanner usability: done (v0.4.1)** — `ScanScope` (`WritableOnly`/`AllReadable`) in `ScanEngine.StartScan`/`scanner.scan` +
+  `scanner.scan`; per-hit mapping `region` labels; `scanner.refreshValues` / `ScanEngine.RefreshValues` live
+  numeric re-read with changed count; refine history (20 steps) + `scanner.undoRefine`; Scanner UI memory-scope
+  select, region column, Refresh values with changed-row highlighting, quick refine buttons, exact-value
+  prefill/tips and Undo refine; 1 new engine test + 1 new backend test (21 engine + 13 backend = 34 tests).
 - **Next (M5/M6)**: native ELF decompiler-lite and native live patch/debug/module milestones; managed hot-load
   and richer property/generic editing can follow later.

@@ -26,10 +26,19 @@ public enum ScanCompare
     Decreased,
 }
 
+/// <summary>Which readable mappings an initial scan visits.</summary>
+public enum ScanScope
+{
+    AllReadable,
+    WritableOnly,
+}
+
 /// <summary>One scan hit. <paramref name="RawValue"/> is the little-endian raw value for numeric types.</summary>
 public readonly record struct ScanHit(long Address, ulong RawValue);
 
 public readonly record struct ScanProgress(long WorkDone, long WorkTotal, int HitCount);
+
+public readonly record struct ScanRefreshResult(int ChangedCount, int UnreadableCount);
 
 public sealed class ScanSessionState
 {
@@ -38,11 +47,24 @@ public sealed class ScanSessionState
     public required ScanValueType ValueType { get; init; }
     public required string ValueText { get; set; }
     public required int MaxResults { get; init; }
+    public ScanScope Scope { get; init; } = ScanScope.AllReadable;
     public List<ScanHit> Hits { get; set; } = [];
     public bool Truncated { get; set; }
 
+    /// <summary>Snapshot of the process mappings used to label hits/regions after scanning.</summary>
+    public IReadOnlyList<MemoryRegion> Regions { get; init; } = [];
+
     internal ScanEngine.ParsedQuery Query { get; set; } = null!;
+    internal List<ScanHistoryEntry> History { get; } = [];
+
+    public int HistoryDepth => History.Count;
 
     /// <summary>Synchronizes refine/page operations on this session.</summary>
     public object SyncRoot { get; } = new();
 }
+
+internal sealed record ScanHistoryEntry(
+    List<ScanHit> Hits,
+    string ValueText,
+    ScanEngine.ParsedQuery Query,
+    bool Truncated);

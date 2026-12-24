@@ -12,7 +12,8 @@ C-like decompiler subset with IL listing, intra-assembly callers/xrefs, Decompil
 compile → apply** (Roslyn C# method compilation against a generated type stub, Mono.Cecil method-body patching,
 atomic DLL replace with backups + append-only patch journal + guarded revert, patch history UI) and **decompiled
 ↔ live memory links** (link a watched address to a method; saved tables keep the link; jump Watchlist → Decompiler).
-M5+ (native decompiler/patch) remain planned.
+Scanner usability: writable-only scans, per-hit region labels, live Refresh values with changed-row highlighting, quick
+refine buttons, refine undo history, and prefilled exact values. M5+ (native decompiler/patch) remain planned.
 
 ## What is in this repo
 
@@ -46,13 +47,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.4.0`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.4.1`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.4.0 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.4.1 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -143,8 +144,10 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 |---|---|
 | `scanner.processes` | list local Linux processes (`{pid, name}`) |
 | `scanner.attach` | open `/proc/<pid>/maps`; return region/size summary |
-| `scanner.scan` | start a scan (`pid`, `valueType`, `value`, `maxResults`, `operationId?`) |
+| `scanner.scan` | start a scan (`pid`, `valueType`, `value`, `maxResults`, `operationId?`, `scope?` = `WritableOnly`/`AllReadable`) |
 | `scanner.refine` | refine a session (`sessionId`, `compare`, optional `value` for exact) |
+| `scanner.refreshValues` | re-read live numeric values for all hits, update baselines, report `changedCount`/`unreadableCount` |
+| `scanner.undoRefine` | restore the hit list/baseline from the previous refine step (up to 20 steps per session) |
 | `scanner.page` | page through stored session hits (`sessionId`, `offset`, `limit`) |
 | `scanner.cancel` | cancel a running operation (`operationId`) |
 | `scanner.release` | drop a scan session (`sessionId`) |
@@ -165,7 +168,7 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 | `decompiler.revertPatch` | restore a patch's backup after hash checks (`patchId`), reloading mapped assemblies |
 
 Progress is emitted as the Tauri event `scanner.progress`
-(`{ kind, operationId, sessionId, workDone, workTotal, hitCount }`; `kind` = `scan`/`refine`/`pointer`). Value types: `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`,
+(`{ kind, operationId, sessionId, workDone, workTotal, hitCount }`; `kind` = `scan`/`refine`/`refresh`/`pointer`). Value types: `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`,
 `Utf8String`, `Utf16String`, `BytePattern` (hex tokens with `?`/`??`/`*` wildcards). Refine compares: `Exact`,
 `Changed`, `Unchanged`, `Increased`, `Decreased` (non-`Exact` requires a numeric scan).
 
@@ -176,19 +179,28 @@ snapshots are binary `GBS1` files with CRC32 validation under `.../snapshots/` (
 Snapshots/diff require a numeric scan session and read the live value of each hit at save time. Pointer scan checks
 8-byte aligned words in writable readable regions (depth 1–8, maxResults ≤ 500, cancellable; progress kind `pointer`).
 
+**M2.1 scanner usability (v0.4.1):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
+values; `AllReadable` for read-only strings/patterns) and every hit carries a `region` label from `/proc/<pid>/maps`.
+`scanner.refreshValues` re-reads live values for numeric hits, updates their stored baseline, and reports
+`changedCount`/`unreadableCount`; the UI highlights changed rows and feeds directly into a Changed/Increased/Decreased
+refine. `scanner.refine` records up to 20 history steps and `scanner.undoRefine` restores the previous hit list/baseline
+and exact value. The UI adds quick refine buttons (Changed/Unchanged/Increased/Decreased), exact-value prefilling, and
+step-by-step guidance. Refresh/undo physically read/restore scan state only; they never write game memory.
+
 ## Tests / checks
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 20 engine tests + 12 backend handler tests = 32
+dotnet test GameBench.slnx             # 21 engine tests + 13 backend handler tests = 34
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh
 ```
 
 Engine tests cover the scanner/watch/freeze/snapshot/pointer fixture (real child process `GameBench.ScanFixture`)
-and a compiled C# assembly corpus (`GameBench.DecompilerFixture`): IL decoder, metadata enumeration/search,
-pseudo-C# decompilation (straight-line + goto/label branch/loop), intra-assembly xrefs, malformed-assembly fuzz.
+including writable-only scope, live value refresh and refine undo, plus a compiled C# assembly corpus
+(`GameBench.DecompilerFixture`): IL decoder, metadata enumeration/search, pseudo-C# decompilation (straight-line +
+goto/label branch/loop), intra-assembly xrefs, malformed-assembly fuzz.
 
 **M3 decompiler behavior & limits:** assembly files are mapped read-only with Anvil `MemoryMap`; PE/CLI
 metadata + ECMA-335 tables/signatures are read via the in-box `System.Reflection.Metadata` reader (pragmatic

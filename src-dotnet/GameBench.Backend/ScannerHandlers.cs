@@ -16,12 +16,17 @@ internal static class ScannerHandlers
                 valueType: ParseEnum<ScanValueType>(RequireString(p, "valueType"), "valueType"),
                 valueText: RequireString(p, "value"),
                 maxResults: Math.Clamp(OptionalInt(p, "maxResults") ?? 2000, 1, 100_000),
-                operationId: OptionalString(p, "operationId")))
+                operationId: OptionalString(p, "operationId"),
+                scope: ParseScope(OptionalString(p, "scope"))))
             .On("scanner.refine", p => scanner.RefineScan(
                 sessionId: RequireString(p, "sessionId"),
                 compare: ParseEnum<ScanCompare>(RequireString(p, "compare"), "compare"),
                 valueText: OptionalString(p, "value"),
                 operationId: OptionalString(p, "operationId")))
+            .On("scanner.refreshValues", p => scanner.RefreshValues(
+                sessionId: RequireString(p, "sessionId"),
+                operationId: OptionalString(p, "operationId")))
+            .On("scanner.undoRefine", p => scanner.UndoRefine(RequireString(p, "sessionId")))
             .On("scanner.page", p => scanner.Page(
                 sessionId: RequireString(p, "sessionId"),
                 offset: OptionalInt(p, "offset") ?? 0,
@@ -89,6 +94,20 @@ internal static class ScannerHandlers
         {
             throw new BridgeException($"Parameter '{name}' must be a string.");
         }
+    }
+
+    private static ScanScope ParseScope(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return ScanScope.AllReadable;
+
+        return text.Trim().ToLowerInvariant() switch
+        {
+            "all" or "allreadable" or "readable" or "readableonly" => ScanScope.AllReadable,
+            "writable" or "writableonly" => ScanScope.WritableOnly,
+            _ => throw new BridgeException(
+                $"Invalid scope '{text}'. Valid values: AllReadable, WritableOnly (aliases: readable/all, writable)."),
+        };
     }
 
     private static TEnum ParseEnum<TEnum>(string text, string name)

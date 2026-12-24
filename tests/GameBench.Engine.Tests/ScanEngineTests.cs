@@ -216,6 +216,61 @@ public class ScanEngineTests
     }
 
     [Fact]
+    public void WritableScope_RefreshValues_And_UndoRefine()
+    {
+        using var fixture = new FixtureProcess();
+        ProcessSession session = ProcessSession.Open(fixture.Pid);
+        var engine = new ScanEngine(chunkSize: 512 * 1024, progressIntervalMs: 20, maxWorkers: 2);
+        long target = fixture.BaseAddress + U32Offset;
+        const uint initial = 0x13579BDF;
+
+        ScanSessionState state = engine.StartScan(
+            session,
+            "writable",
+            ScanValueType.U32,
+            initial.ToString(CultureInfo.InvariantCulture),
+            maxResults: 10_000,
+            scope: ScanScope.WritableOnly);
+
+        Assert.Equal(ScanScope.WritableOnly, state.Scope);
+        Assert.Equal(0, state.HistoryDepth);
+        Assert.NotEmpty(state.Regions);
+        Assert.Contains(state.Hits, hit => hit.Address == target && hit.RawValue == initial);
+        foreach (ScanHit hit in state.Hits)
+        {
+            MemoryRegion? region = session.Regions.FirstOrDefault(
+                candidate => candidate.Start <= hit.Address && hit.Address < candidate.End);
+            Assert.NotNull(region);
+            Assert.True(region!.IsWritable, $"WritableOnly returned a hit outside writable memory: 0x{hit.Address:X}");
+        }
+
+        // Change the value and refine Changed: the target survives with its new raw value and history captures the old state.
+        const uint changed = initial + 10;
+        session.WriteMemory(target, BitConverter.GetBytes(changed));
+        engine.RefineScan(session, state, ScanCompare.Changed, null);
+        Assert.Equal(1, state.HistoryDepth);
+        Assert.Contains(state.Hits, hit => hit.Address == target && hit.RawValue == changed);
+
+        // RefreshValues re-reads live values and reports how many changed relative to the stored baseline.
+        const uint changedAgain = changed + 25;
+        session.WriteMemory(target, BitConverter.GetBytes(changedAgain));
+        ScanRefreshResult refresh = engine.RefreshValues(session, state);
+        Assert.True(refresh.ChangedCount >= 1);
+        Assert.Equal(0, refresh.UnreadableCount);
+        Assert.Contains(state.Hits, hit => hit.Address == target && hit.RawValue == changedAgain);
+
+        // UndoRestore brings back the pre-refine hit list/baseline, so a later live refresh sees the current memory as changed.
+        Assert.True(engine.UndoRefine(state));
+        Assert.Equal(0, state.HistoryDepth);
+        Assert.Contains(state.Hits, hit => hit.Address == target && hit.RawValue == initial);
+        Assert.False(engine.UndoRefine(state));
+
+        ScanRefreshResult refreshAfterUndo = engine.RefreshValues(session, state);
+        Assert.Contains(state.Hits, hit => hit.Address == target && hit.RawValue == changedAgain);
+        Assert.True(refreshAfterUndo.ChangedCount >= 1);
+    }
+
+    [Fact]
     public void MaxResults_CapsHitsAndMarksTruncated()
     {
         using var fixture = new FixtureProcess();

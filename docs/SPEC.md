@@ -413,6 +413,27 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Managed decompiler (M3) is implemented in §12 and managed edit/compile/apply + linking (M4) in §13;
   native/patch milestones remain planned.
 
+**M2.1 scanner usability follow-up (done in v0.4.1)**
+
+- `ScanScope` (`AllReadable`, `WritableOnly`) on `ScanEngine.StartScan`/`scanner.scan`; writable-only skips
+  non-writable mappings (UI default) to cut false hits for mutable game values; `AllReadable` remains available for
+  read-only strings/patterns. Every hit JSON carries `region` (mapping path or `anon (perms)`) looked up from the
+  session's `/proc/<pid>/maps` snapshot.
+- `ScanEngine.RefreshValues` / `scanner.refreshValues` re-reads live numeric hit values in place, updates the
+  baseline `RawValue`, reports `changedCount`/`unreadableCount`, emits `scanner.progress` kind `refresh`, supports
+  cancel/operationId, and leaves strings/patterns on their existing Exact refine path.
+- Refine history: `RefineScan` pushes the prior hit list/value/query/truncation before replacing state (cap 20);
+  `UndoRefine` / `scanner.undoRefine` restores it. History is per scan session and does not undo writes to the
+  process.
+- Scanner UI: **Memory scope** selector, region column, **Refresh values** button (numeric sessions) with
+  changed-row highlighting, quick refine buttons (`Changed`/`Unchanged`/`Increased`/`Decreased`), Undo refine
+  button with depth, exact-value prefill from the latest scan/refine, and guided inline hints.
+- Tests: engine `WritableScope_RefreshValues_And_UndoRefine` (all hits in writable regions, refresh changed count,
+  history restore); backend `WritableScope_RefreshValues_UndoRefine_Workflow` + invalid scope error. Totals now
+  21 engine + 13 backend = 34 tests. Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned
+  scans and multi-type simultaneous scans are still not implemented; `Refresh values` is numeric-only and
+  highlights only the currently loaded preview rows (`changedCount` covers all hits).
+
 ---
 
 ## 12. M3 implementation notes (done)
@@ -527,8 +548,8 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   stacked second patch (`a-b`) → revert older refused → revert newer restores prior hash → revert older restores
   exact original bytes/hash and original behavior (`13`); invalid source leaves file untouched; external
   `System.Math` imports remap fine; journal listing skips corrupt lines. Existing table test now also asserts
-  link → save → load preserves `linkedMethod` and `unlink` clears it. Totals: 20 engine + 12 backend = 32 tests,
-  Debug + Release green.
+  link → save → load preserves `linkedMethod` and `unlink` clears it. Totals at M4: 20 engine + 12 backend = 32
+  tests; M2.1 scanner usability adds one of each → 34 total, Debug + Release green.
 
 **Honest gaps / deviations**
 

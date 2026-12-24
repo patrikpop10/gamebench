@@ -45,7 +45,8 @@ public sealed class ScanEngine
         string valueText,
         int maxResults,
         Action<ScanProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ScanScope scope = ScanScope.AllReadable)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -60,6 +61,8 @@ public sealed class ScanEngine
             ValueType = valueType,
             ValueText = valueText,
             MaxResults = maxResults,
+            Scope = scope,
+            Regions = session.Regions,
             Query = query,
         };
 
@@ -68,6 +71,8 @@ public sealed class ScanEngine
         foreach (MemoryRegion region in session.ReadableRegions)
         {
             if (_regionFilter is not null && !_regionFilter(region))
+                continue;
+            if (scope == ScanScope.WritableOnly && !region.IsWritable)
                 continue;
             regions.Add(region);
             workTotal += region.Size;
@@ -88,15 +93,17 @@ public sealed class ScanEngine
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(state);
 
-        ParsedQuery query = state.Query;
+        string previousValueText = state.ValueText;
+        ParsedQuery previousQuery = state.Query;
+        bool previousTruncated = state.Truncated;
+        ParsedQuery query = previousQuery;
+        string effectiveText = previousValueText;
         bool exact = compare == ScanCompare.Exact;
 
         if (exact)
         {
-            string effectiveText = valueText ?? state.ValueText;
+            effectiveText = valueText ?? previousValueText;
             query = ParsedQuery.Parse(state.ValueType, effectiveText);
-            state.ValueText = effectiveText;
-            state.Query = query;
         }
         else if (!query.IsNumeric)
         {
@@ -182,9 +189,104 @@ public sealed class ScanEngine
                 ProcessSession.DescribeMemoryAccessError(session.Pid, firstReadError));
         }
 
+        state.History.Add(new ScanHistoryEntry(previous, previousValueText, previousQuery, previousTruncated));
+        while (state.History.Count > 20)
+            state.History.RemoveAt(0);
+        state.ValueText = effectiveText;
+        state.Query = query;
         state.Hits = next;
         state.Truncated = truncated;
         SafeReport(progress, new ScanProgress(previous.Count, previous.Count, next.Count));
+    }
+
+    /// <summary>Restores the snapshot pushed by the most recent refine; returns false when history is empty.</summary>
+    public bool UndoRefine(ScanSessionState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.History.Count == 0)
+            return false;
+
+        ScanHistoryEntry entry = state.History[^1];
+        state.History.RemoveAt(state.History.Count - 1);
+        state.Hits = entry.Hits;
+        state.ValueText = entry.ValueText;
+        state.Query = entry.Query;
+        state.Truncated = entry.Truncated;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads live values for every numeric hit and updates its stored raw baseline without discarding
+    /// addresses. Used to see which candidate addresses move as the player acts in the game.
+    /// </summary>
+    public ScanRefreshResult RefreshValues(
+        ProcessSession session,
+        ScanSessionState state,
+        Action<ScanProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(state);
+
+        ParsedQuery query = state.Query;
+        if (!query.IsNumeric)
+        {
+            throw new InvalidOperationException(
+                "Refresh values is only supported for numeric scan sessions; use a refine scan for strings/byte patterns.");
+        }
+
+        int width = query.PatternLength;
+        List<ScanHit> hits = state.Hits;
+        byte[] scratch = new byte[width];
+        int total = hits.Count;
+        int readable = 0;
+        int unreadable = 0;
+        int changed = 0;
+        int firstReadError = 0;
+        var progressState = new RefreshProgressState { Total = total };
+
+        using ProgressReporter? reporter = progress is null
+            ? null
+            : new ProgressReporter(
+                progress,
+                _progressIntervalMs,
+                () => new ScanProgress(
+                    Interlocked.Read(ref progressState.Processed),
+                    total,
+                    total));
+
+        for (int i = 0; i < total; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ScanHit hit = hits[i];
+            Interlocked.Increment(ref progressState.Processed);
+
+            if (!session.TryReadMemory(hit.Address, scratch, out int bytesRead, out int readError) ||
+                bytesRead < width)
+            {
+                unreadable++;
+                if (readError != 0 && firstReadError == 0)
+                    firstReadError = readError;
+                continue;
+            }
+
+            readable++;
+            ulong currentRaw = query.ReadRaw(scratch);
+            if (currentRaw != hit.RawValue)
+            {
+                hits[i] = new ScanHit(hit.Address, currentRaw);
+                changed++;
+            }
+        }
+
+        if (total > 0 && readable == 0 && firstReadError is 1 or 13 or 3)
+        {
+            throw new InvalidOperationException(
+                ProcessSession.DescribeMemoryAccessError(session.Pid, firstReadError));
+        }
+
+        SafeReport(progress, new ScanProgress(total, total, total));
+        return new ScanRefreshResult(changed, unreadable);
     }
 
     private void RunInitialScan(
@@ -485,6 +587,12 @@ public sealed class ScanEngine
         public long Processed;
         public long Total;
         public int Hits;
+    }
+
+    private sealed class RefreshProgressState
+    {
+        public long Processed;
+        public long Total;
     }
 
     private sealed class ProgressReporter : IDisposable

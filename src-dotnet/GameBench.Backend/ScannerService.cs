@@ -79,7 +79,8 @@ internal sealed class ScannerService
         ScanValueType valueType,
         string valueText,
         int maxResults,
-        string? operationId)
+        string? operationId,
+        ScanScope scope = ScanScope.AllReadable)
     {
         string sessionId = Guid.NewGuid().ToString("N");
         string opId = CreateOperation(operationId, out CancellationTokenSource cts);
@@ -95,7 +96,8 @@ internal sealed class ScannerService
                 valueText,
                 maxResults,
                 progress => EmitProgress("scan", opId, sessionId, progress),
-                cts.Token);
+                cts.Token,
+                scope);
 
             stopwatch.Stop();
             lock (_gate)
@@ -149,6 +151,54 @@ internal sealed class ScannerService
         finally
         {
             EndOperation(opId, cts);
+        }
+    }
+
+    public JsonObject RefreshValues(string sessionId, string? operationId)
+    {
+        ScanSessionState state = GetSession(sessionId);
+        string opId = CreateOperation(operationId, out CancellationTokenSource cts);
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            lock (state.SyncRoot)
+            {
+                ProcessSession session = ProcessSession.Open(state.Pid);
+                ScanRefreshResult result = _engine.RefreshValues(
+                    session,
+                    state,
+                    progress => EmitProgress("refresh", opId, sessionId, progress),
+                    cts.Token);
+
+                stopwatch.Stop();
+                JsonObject response = BuildScanResponse(state, opId, stopwatch.Elapsed);
+                response["changedCount"] = result.ChangedCount;
+                response["unreadableCount"] = result.UnreadableCount;
+                return response;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw new BridgeException("Scan canceled.");
+        }
+        finally
+        {
+            EndOperation(opId, cts);
+        }
+    }
+
+    public JsonObject UndoRefine(string sessionId)
+    {
+        ScanSessionState state = GetSession(sessionId);
+        lock (state.SyncRoot)
+        {
+            if (!_engine.UndoRefine(state))
+                throw new BridgeException("Nothing to undo: this scan session has no refine history.");
+
+            JsonObject response = BuildScanResponse(state, "", TimeSpan.Zero);
+            response["undone"] = true;
+            return response;
         }
     }
 
@@ -557,6 +607,8 @@ internal sealed class ScannerService
             ["pid"] = state.Pid,
             ["valueType"] = state.ValueType.ToString(),
             ["value"] = state.ValueText,
+            ["scope"] = state.Scope.ToString(),
+            ["historyDepth"] = state.HistoryDepth,
             ["hitCount"] = state.Hits.Count,
             ["truncated"] = state.Truncated,
             ["elapsedMs"] = Math.Round(elapsed.TotalMilliseconds, 2),
@@ -568,8 +620,36 @@ internal sealed class ScannerService
     private static JsonObject HitToJson(ScanSessionState state, ScanHit hit) => new()
     {
         ["address"] = $"0x{hit.Address:X}",
+        ["region"] = RegionLabel(state.Regions, hit.Address),
         ["value"] = FormatHitValue(state, hit),
     };
+
+    private static string RegionLabel(IReadOnlyList<MemoryRegion> regions, long address)
+    {
+        int low = 0;
+        int high = regions.Count - 1;
+        while (low <= high)
+        {
+            int mid = low + ((high - low) / 2);
+            MemoryRegion region = regions[mid];
+            if (address < region.Start)
+            {
+                high = mid - 1;
+            }
+            else if (address >= region.End)
+            {
+                low = mid + 1;
+            }
+            else
+            {
+                return string.IsNullOrEmpty(region.Path)
+                    ? $"anon ({region.Permissions})"
+                    : region.Path;
+            }
+        }
+
+        return "";
+    }
 
     private static string FormatHitValue(ScanSessionState state, ScanHit hit)
     {

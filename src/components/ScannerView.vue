@@ -11,6 +11,7 @@ import {
   type ScannerProcessSummary,
   type ScannerProgressEvent,
   type ScannerScanResponse,
+  type ScannerScanScope,
   type ScannerValueType,
   type SnapshotDiffResponse,
   type SnapshotInfo,
@@ -52,9 +53,14 @@ const attached = ref<ScannerProcessSummary | null>(null);
 const valueType = ref<ScannerValueType>("U32");
 const valueText = ref("");
 const maxResults = ref(2000);
+const scanScope = ref<ScannerScanScope>("WritableOnly");
 const scanBusy = ref(false);
 const refineBusy = ref(false);
+const refreshBusy = ref(false);
+const undoBusy = ref(false);
 const scanError = ref("");
+const refreshNotice = ref("");
+const refreshError = ref("");
 const operationId = ref<string | null>(null);
 const progress = ref<ScannerProgressEvent | null>(null);
 
@@ -62,10 +68,12 @@ const sessionId = ref<string | null>(null);
 const hits = ref<ScannerHit[]>([]);
 const hitCount = ref(0);
 const truncated = ref(false);
+const historyDepth = ref(0);
 const elapsedMs = ref<number | null>(null);
 const pageBusy = ref(false);
 const compare = ref<ScannerCompare>("Changed");
 const exactValue = ref("");
+const changedAddresses = ref<Record<string, boolean>>({});
 const scanPid = ref<number | null>(null);
 const scanValueType = ref<ScannerValueType>("U32");
 const watchNotice = ref("");
@@ -112,6 +120,8 @@ const busy = computed(
   () =>
     scanBusy.value ||
     refineBusy.value ||
+    refreshBusy.value ||
+    undoBusy.value ||
     attachBusy.value ||
     pageBusy.value ||
     pointerBusy.value ||
@@ -119,22 +129,51 @@ const busy = computed(
     diffBusy.value,
 );
 
+const NUMERIC_TYPES: ScannerValueType[] = [
+  "U8",
+  "I8",
+  "U16",
+  "I16",
+  "U32",
+  "I32",
+  "U64",
+  "I64",
+  "F32",
+  "F64",
+];
+
+const isNumericSession = computed(() =>
+  NUMERIC_TYPES.includes(scanValueType.value),
+);
+
+const canRefresh = computed(
+  () =>
+    sessionId.value !== null &&
+    hitCount.value > 0 &&
+    isNumericSession.value &&
+    !busy.value,
+);
+
+const canUndoRefine = computed(
+  () =>
+    sessionId.value !== null &&
+    historyDepth.value > 0 &&
+    !busy.value,
+);
+
+const canQuickRefine = computed(
+  () =>
+    sessionId.value !== null &&
+    hitCount.value > 0 &&
+    isNumericSession.value &&
+    !busy.value,
+);
+
 const canSaveSnapshot = computed(
   () =>
     sessionId.value !== null &&
     !busy.value &&
-    [
-      "U8",
-      "I8",
-      "U16",
-      "I16",
-      "U32",
-      "I32",
-      "U64",
-      "I64",
-      "F32",
-      "F64",
-    ].includes(scanValueType.value),
+    isNumericSession.value,
 );
 
 const progressPercent = computed(() => {
@@ -243,9 +282,13 @@ function clearResults(): void {
   hits.value = [];
   hitCount.value = 0;
   truncated.value = false;
+  historyDepth.value = 0;
   elapsedMs.value = null;
   progress.value = null;
   scanError.value = "";
+  refreshNotice.value = "";
+  refreshError.value = "";
+  changedAddresses.value = {};
   compare.value = "Changed";
   exactValue.value = "";
   if (oldSession) {
@@ -257,6 +300,9 @@ async function scan(): Promise<void> {
   if (!canScan.value || selectedPid.value === null) return;
   scanBusy.value = true;
   scanError.value = "";
+  refreshNotice.value = "";
+  refreshError.value = "";
+  changedAddresses.value = {};
   progress.value = null;
   const opId = newOperationId();
   operationId.value = opId;
@@ -267,6 +313,7 @@ async function scan(): Promise<void> {
       valueType: valueType.value,
       value: valueText.value.trim(),
       maxResults: Math.max(1, Math.min(100000, Math.round(maxResults.value))),
+      scope: scanScope.value,
       operationId: opId,
     });
     applyResponse(response);
@@ -278,10 +325,14 @@ async function scan(): Promise<void> {
   }
 }
 
-async function refine(): Promise<void> {
+async function refine(overrideCompare?: ScannerCompare): Promise<void> {
+  if (overrideCompare) compare.value = overrideCompare;
   if (!canRefine.value || !sessionId.value) return;
   refineBusy.value = true;
   scanError.value = "";
+  refreshNotice.value = "";
+  refreshError.value = "";
+  changedAddresses.value = {};
   progress.value = null;
   const opId = newOperationId();
   operationId.value = opId;
@@ -302,6 +353,69 @@ async function refine(): Promise<void> {
   }
 }
 
+async function refreshValues(): Promise<void> {
+  if (!canRefresh.value || !sessionId.value) return;
+  refreshBusy.value = true;
+  refreshNotice.value = "";
+  refreshError.value = "";
+  scanError.value = "";
+  progress.value = null;
+  changedAddresses.value = {};
+  const previousValues = new Map<string, string>();
+  for (const hit of hits.value) previousValues.set(hit.address, hit.value);
+  const opId = newOperationId();
+  operationId.value = opId;
+
+  try {
+    const response = await call<ScannerScanResponse>(
+      "scanner.refreshValues",
+      { sessionId: sessionId.value, operationId: opId },
+    );
+    applyResponse(response);
+    const changed: Record<string, boolean> = {};
+    for (const hit of response.hits) {
+      const previous = previousValues.get(hit.address);
+      if (previous !== undefined && previous !== hit.value) {
+        changed[hit.address] = true;
+      }
+    }
+    changedAddresses.value = changed;
+    const changedCount = response.changedCount ?? 0;
+    refreshNotice.value =
+      `Re-read ${response.hitCount} live hit${response.hitCount === 1 ? "" : "s"}: ` +
+      `${changedCount} changed, ${response.unreadableCount ?? 0} unreadable. ` +
+      "Changed rows are highlighted; refine with Changed / Increased / Decreased to narrow.";
+  } catch (error) {
+    refreshError.value = errorMessage(error);
+  } finally {
+    if (operationId.value === opId) operationId.value = null;
+    refreshBusy.value = false;
+  }
+}
+
+async function undoRefine(): Promise<void> {
+  if (!canUndoRefine.value || !sessionId.value) return;
+  undoBusy.value = true;
+  scanError.value = "";
+  refreshNotice.value = "";
+  refreshError.value = "";
+  changedAddresses.value = {};
+  progress.value = null;
+
+  try {
+    const response = await call<ScannerScanResponse>(
+      "scanner.undoRefine",
+      { sessionId: sessionId.value },
+    );
+    applyResponse(response);
+    refreshNotice.value = `Undid the last refine (${response.hitCount} hit${response.hitCount === 1 ? "" : "s"} restored).`;
+  } catch (error) {
+    scanError.value = errorMessage(error);
+  } finally {
+    undoBusy.value = false;
+  }
+}
+
 function applyResponse(response: ScannerScanResponse): void {
   const previousSession = sessionId.value;
   if (previousSession && previousSession !== response.sessionId) {
@@ -312,12 +426,18 @@ function applyResponse(response: ScannerScanResponse): void {
   sessionId.value = response.sessionId;
   scanPid.value = response.pid;
   scanValueType.value = response.valueType;
+  if (response.scope === "AllReadable" || response.scope === "WritableOnly") {
+    scanScope.value = response.scope;
+  }
   hits.value = response.hits;
   hitCount.value = response.hitCount;
   truncated.value = response.truncated;
+  historyDepth.value = response.historyDepth ?? 0;
   elapsedMs.value = response.elapsedMs;
-  if (compare.value === "Exact" && !exactValue.value) {
-    exactValue.value = response.value;
+  if (response.value !== undefined) {
+    if (historyDepth.value === 0 || compare.value === "Exact") {
+      exactValue.value = response.value;
+    }
   }
 }
 
@@ -555,12 +675,14 @@ onBeforeUnmount(() => {
 <template>
   <section class="scanner">
     <header class="view-intro">
-      <p class="eyebrow">M1 · memory scanner core</p>
+      <p class="eyebrow">M1/M2 · memory scanner</p>
       <h2>Process memory scanner</h2>
       <p class="lede">
-        Attach to a local Linux process, scan readable memory for typed values,
-        strings or byte patterns, then refine hits. Scans run in the C# backend
-        on Anvil buffers/SIMD; progress streams back as Tauri events.
+        Attach to a local Linux process, scan memory for typed values, strings
+        or byte patterns, then narrow candidates. Writable-only scanning skips
+        code/read-only mappings by default, <strong>Refresh values</strong> shows
+        which hits moved while you played, quick refine buttons filter them, and
+        every refine can be undone.
       </p>
     </header>
 
@@ -644,6 +766,13 @@ onBeforeUnmount(() => {
               </option>
             </select>
           </div>
+          <div>
+            <label class="field" for="scan-scope">Memory scope</label>
+            <select id="scan-scope" v-model="scanScope" :disabled="busy">
+              <option value="WritableOnly">Writable only (recommended)</option>
+              <option value="AllReadable">All readable memory</option>
+            </select>
+          </div>
           <div class="grow">
             <label class="field" for="value-text">Value</label>
             <input
@@ -668,6 +797,12 @@ onBeforeUnmount(() => {
             />
           </div>
         </div>
+        <p class="muted hint">
+          <strong>Writable only</strong> scans heap/stack/data and skips code and
+          read-only data, which removes most false hits for mutable values like
+          health, ammo, gold or timers. Switch to <strong>All readable memory</strong>
+          for string constants/byte patterns that live in read-only sections.
+        </p>
 
         <div class="actions">
           <button class="primary" :disabled="!canScan" @click="scan">
@@ -704,10 +839,60 @@ onBeforeUnmount(() => {
         <p v-if="scanError" class="error">{{ scanError }}</p>
 
         <div v-if="sessionId" class="refine-box">
-          <h4>3 · Refine</h4>
+          <div class="refine-head">
+            <h4>3 · Refine</h4>
+            <button
+              class="ghost small"
+              :disabled="!canUndoRefine"
+              @click="undoRefine"
+            >
+              {{ undoBusy ? "Undoing…" : `Undo refine${historyDepth ? ` (${historyDepth})` : ""}` }}
+            </button>
+          </div>
+          <p class="muted hint refine-tip">
+            Change the value in-game → click <strong>Refresh values</strong> in
+            Results to see which addresses moved → use a quick refine button to
+            keep only candidates that changed, stayed the same, rose, or fell.
+            For a known new value, choose <strong>Exact</strong> and press
+            <strong>Refine hits</strong>. <strong>Undo refine</strong> steps back.
+          </p>
+          <div class="quick-refine">
+            <span class="muted quick-label">Quick refine:</span>
+            <button
+              class="ghost small"
+              :disabled="!canQuickRefine"
+              @click="refine('Changed')"
+            >
+              Changed
+            </button>
+            <button
+              class="ghost small"
+              :disabled="!canQuickRefine"
+              @click="refine('Unchanged')"
+            >
+              Unchanged
+            </button>
+            <button
+              class="ghost small"
+              :disabled="!canQuickRefine"
+              @click="refine('Increased')"
+            >
+              Increased
+            </button>
+            <button
+              class="ghost small"
+              :disabled="!canQuickRefine"
+              @click="refine('Decreased')"
+            >
+              Decreased
+            </button>
+            <span v-if="!isNumericSession" class="muted quick-note">
+              quick filters need a numeric scan; use Exact for strings/patterns
+            </span>
+          </div>
           <div class="scan-inputs">
             <div>
-              <label class="field" for="compare-mode">Compare</label>
+              <label class="field" for="compare-mode">Compare mode</label>
               <select id="compare-mode" v-model="compare" :disabled="busy">
                 <option
                   v-for="mode in COMPARE_MODES"
@@ -726,14 +911,14 @@ onBeforeUnmount(() => {
                 type="text"
                 :disabled="busy"
                 spellcheck="false"
-                @keyup.enter="refine"
+                @keyup.enter="refine()"
               />
             </div>
             <div class="refine-action">
               <button
                 class="primary"
                 :disabled="!canRefine"
-                @click="refine"
+                @click="refine()"
               >
                 {{ refineBusy ? "Refining…" : "Refine hits" }}
               </button>
@@ -745,10 +930,30 @@ onBeforeUnmount(() => {
       <article class="card results-card">
         <div class="card-head">
           <h3>Results</h3>
-          <span v-if="sessionId" class="muted">
-            showing {{ hits.length }} of {{ hitCount }}
-          </span>
+          <div class="result-head-right">
+            <span v-if="sessionId" class="muted">
+              showing {{ hits.length }} of {{ hitCount }}
+              <template v-if="historyDepth">
+                · {{ historyDepth }} refine step{{ historyDepth === 1 ? "" : "s" }} in history
+              </template>
+            </span>
+            <button
+              class="ghost small"
+              :disabled="!canRefresh"
+              title="Re-read live values for every hit and highlight addresses that changed since the last scan/refine"
+              @click="refreshValues"
+            >
+              {{ refreshBusy ? "Refreshing…" : "Refresh values" }}
+            </button>
+          </div>
         </div>
+
+        <p v-if="refreshNotice" class="ok notice">{{ refreshNotice }}</p>
+        <p v-if="refreshError" class="error">{{ refreshError }}</p>
+        <p v-if="sessionId && hits.length && !isNumericSession" class="muted hint">
+          Refresh values and Changed/Unchanged/Increased/Decreased quick
+          filters require a numeric scan session; use Exact for strings/patterns.
+        </p>
 
         <div v-if="hits.length" class="table-wrap">
           <table>
@@ -756,14 +961,22 @@ onBeforeUnmount(() => {
               <tr>
                 <th>#</th>
                 <th>Address</th>
+                <th>Region</th>
                 <th>Value</th>
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(hit, index) in hits" :key="`${hit.address}-${index}`">
+              <tr
+                v-for="(hit, index) in hits"
+                :key="`${hit.address}-${index}`"
+                :class="{ 'row-changed': changedAddresses[hit.address] }"
+              >
                 <td class="muted">{{ index + 1 }}</td>
                 <td class="mono">{{ hit.address }}</td>
+                <td class="muted region-cell" :title="hit.region || ''">
+                  {{ shorten(hit.region || "—", 46) }}
+                </td>
                 <td class="mono">{{ hit.value }}</td>
                 <td class="row-actions">
                   <button
@@ -1312,6 +1525,56 @@ button:disabled {
   margin-top: 18px;
   padding-top: 16px;
   border-top: 1px solid rgba(148, 163, 184, 0.32);
+}
+
+.refine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.refine-head h4 {
+  margin: 0;
+}
+
+.refine-tip {
+  margin-top: 8px;
+}
+
+.quick-refine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 2px;
+}
+
+.quick-label,
+.quick-note {
+  font-size: 0.78rem;
+}
+
+.result-head-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.region-cell {
+  max-width: 240px;
+  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+}
+
+.table-wrap tbody tr.row-changed td {
+  background: rgba(16, 185, 129, 0.13);
+}
+
+.table-wrap tbody tr.row-changed td:first-child {
+  box-shadow: inset 3px 0 0 #10b981;
 }
 
 .refine-action {

@@ -73,8 +73,11 @@ export type ScannerCompare =
   | "Increased"
   | "Decreased";
 
+export type ScannerScanScope = "AllReadable" | "WritableOnly";
+
 export interface ScannerHit {
   address: string;
+  region?: string;
   value: string;
 }
 
@@ -84,10 +87,15 @@ export interface ScannerScanResponse {
   pid: number;
   valueType: ScannerValueType;
   value: string;
+  scope?: ScannerScanScope;
+  historyDepth?: number;
   hitCount: number;
   truncated: boolean;
   elapsedMs: number;
   previewLimit: number;
+  changedCount?: number;
+  unreadableCount?: number;
+  undone?: boolean;
   hits: ScannerHit[];
 }
 
@@ -102,7 +110,7 @@ export interface ScannerPageResponse {
 }
 
 export interface ScannerProgressEvent {
-  kind: "scan" | "refine" | "pointer";
+  kind: "scan" | "refine" | "refresh" | "pointer";
   operationId: string;
   sessionId: string;
   workDone: number;

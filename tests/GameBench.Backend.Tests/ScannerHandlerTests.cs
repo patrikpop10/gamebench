@@ -124,6 +124,93 @@ public class ScannerHandlerTests
             ["pid"] = fixture.Pid,
             ["valueType"] = "U32",
         }, "Missing or invalid string parameter 'value'");
+
+        ErrorResponse("scanner.scan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["valueType"] = "U32",
+            ["value"] = "1",
+            ["scope"] = "sideways",
+        }, "Invalid scope");
+    }
+
+    [Fact]
+    public void WritableScope_RefreshValues_UndoRefine_Workflow()
+    {
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        using var fixture = new FixtureProcess();
+        long targetAddress = fixture.BaseAddress + U32Offset;
+        string targetHex = $"0x{targetAddress:X}";
+        string initialText = InitialU32.ToString(CultureInfo.InvariantCulture);
+
+        JsonObject scan = OkData("scanner.scan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["valueType"] = "U32",
+            ["value"] = initialText,
+            ["maxResults"] = 1000,
+            ["scope"] = "WritableOnly",
+            ["operationId"] = "op-writable",
+        });
+        string sessionId = scan["sessionId"]!.GetValue<string>();
+        Assert.Equal("WritableOnly", scan["scope"]!.GetValue<string>());
+        Assert.Equal(0, scan["historyDepth"]!.GetValue<int>());
+        JsonNode? targetHit = scan["hits"]!.AsArray()
+            .FirstOrDefault(hit => hit?["address"]?.GetValue<string>() == targetHex);
+        Assert.NotNull(targetHit);
+        Assert.False(string.IsNullOrEmpty(targetHit!["region"]?.GetValue<string>()));
+
+        const uint increased = InitialU32 + 1;
+        string increasedText = increased.ToString(CultureInfo.InvariantCulture);
+        ProcessSession.Open(fixture.Pid).WriteMemory(targetAddress, BitConverter.GetBytes(increased));
+
+        JsonObject refined = OkData("scanner.refine", new JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["compare"] = "Changed",
+        });
+        Assert.Equal(1, refined["historyDepth"]!.GetValue<int>());
+        Assert.Contains(
+            refined["hits"]!.AsArray(),
+            hit => hit?["address"]?.GetValue<string>() == targetHex && hit?["value"]?.GetValue<string>() == increasedText);
+
+        JsonObject undone = OkData("scanner.undoRefine", new JsonObject { ["sessionId"] = sessionId });
+        Assert.True(undone["undone"]!.GetValue<bool>());
+        Assert.Equal(0, undone["historyDepth"]!.GetValue<int>());
+        Assert.Contains(
+            undone["hits"]!.AsArray(),
+            hit => hit?["address"]?.GetValue<string>() == targetHex && hit?["value"]?.GetValue<string>() == initialText);
+        ErrorResponse("scanner.undoRefine", new JsonObject { ["sessionId"] = sessionId }, "Nothing to undo");
+
+        // Memory is still increased while the restored baseline is initial -> refresh reports the movement.
+        JsonObject refreshed = OkData("scanner.refreshValues", new JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["operationId"] = "op-refresh",
+        });
+        Assert.Equal("op-refresh", refreshed["operationId"]!.GetValue<string>());
+        Assert.True(refreshed["changedCount"]!.GetValue<int>() >= 1);
+        Assert.Equal(0, refreshed["unreadableCount"]!.GetValue<int>());
+        Assert.Contains(
+            refreshed["hits"]!.AsArray(),
+            hit => hit?["address"]?.GetValue<string>() == targetHex && hit?["value"]?.GetValue<string>() == increasedText);
+
+        PageData(sessionId, limit: 5);
+        OkData("scanner.release", new JsonObject { ["sessionId"] = sessionId });
+    }
+
+    private JsonObject PageData(string sessionId, int limit)
+    {
+        JsonObject page = OkData("scanner.page", new JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["offset"] = 0,
+            ["limit"] = limit,
+        });
+        Assert.Contains(
+            page["hits"]!.AsArray(),
+            hit => hit?["region"] is JsonValue region && !string.IsNullOrEmpty(region.GetValue<string>()));
+        return page;
     }
 
     [Fact]
