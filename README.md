@@ -3,7 +3,7 @@
 Local-first game workbench: **process memory scanner + decompiler + patch/recompile** for single-player games.
 Design contract: [`docs/SPEC.md`](docs/SPEC.md); usage/runbook: [`docs/USAGE.md`](docs/USAGE.md).
 
-Status right now: **M0–M5 implemented.**
+Status right now: **M0–M7 implemented.**
 M0: in-process Tauri ⇄ C# bridge + Vue shell. M1: process scanner core (attach/maps/typed/string/pattern scans,
 refine, progress/cancel/paging, Scanner UI). M2: watchlist edit/undo/freeze + saved tables + checksummed
 snapshot files/diff + pointer-chain scan. M3: **managed .NET decompiler workbench** (read local assembly with
@@ -20,21 +20,28 @@ and loaded assembly. M5: **native ELF decompiler-lite** — zero-copy ELF64 x86-
 imports/relocations/strings), deterministic x86-64 decoder, function + recursive-descent CFG recovery, call/data/
 string xrefs, pseudo-C subset lifter with explicit unsupported fallback, assembly listing, strings/functions/imports
 workbench, per-binary analysis cache; native ELF candidates discovered from the running game open directly.
-M6+ (native live patch/debug/modules) remain planned.
+M6: **native live patch/debug/modules** — x86-64 byte-patch assembler/trampolines, on-disk ELF patch with
+backup/journal/hash-guarded revert, live process-memory patch via ptrace, software breakpoints/single-step/register
+view/hardware write watchpoint debugger, C mod module compile + ptrace remote `dlopen` injection. M7: **PE/Proton
+analysis + polish** — PE32+ x86-64 parser (sections/image base/entry/imports/exports/strings/entry disassembly),
+PE on-disk patch with backups/journal/revert, PE candidates in the running-game picker (`Open PE`), copy/download
+function reports, tab-state preservation, and performance/security review notes. M8 (release hardening) remains
+planned.
 
 ## What is in this repo
 
 | Path | What |
 |---|---|
-| `docs/SPEC.md` | Product/architecture/milestone contract (M0–M5 implemented, M6+ planned) |
-| `docs/USAGE.md` | Runbook: app, scanner, watchlist, pointers, snapshots, decompiler, handlers, packaging, troubleshooting |
+| `docs/SPEC.md` | Product/architecture/milestone contract (M0–M7 implemented, M8 planned) |
+| `docs/USAGE.md` | Runbook: app, scanner, watchlist, pointers, snapshots, decompiler, native patch/debug/mod/PE, handlers, packaging, troubleshooting |
+| `docs/PERFORMANCE.md` | Indicative local timing/RSS measurements and security/robustness review notes (M7) |
 | `src/` | Vue 3 + Vite + TypeScript frontend (Memory scanner / Watchlist / Decompiler tabs; Bridge demo removed) |
 | `src-tauri/` | Tauri 2 Rust shell; exposes `dotnet_invoke` and forwards C# events to the webview |
-| `src-dotnet/GameBench.Backend/` | C# backend loaded by the Tauri host; scanner/watch/table/snapshot/decompiler/patch/native handlers |
-| `src-dotnet/GameBench.Engine/` | Anvil-based engine: process/scan/watch support, snapshots, pointers, managed metadata/IL/decompiler, native ELF/x86-64 analysis/lifter |
+| `src-dotnet/GameBench.Backend/` | C# backend loaded by the Tauri host; scanner/watch/table/snapshot/decompiler/managed+native patch/debug/mod/PE handlers |
+| `src-dotnet/GameBench.Engine/` | Anvil-based engine: process/scan/watch support, snapshots, pointers, managed metadata/IL/decompiler, native ELF/PE analysis/lifter, x86-64 assembler, ptrace debugger/injector |
 | `src-dotnet/GameBench.Compiler/` | Roslyn C# method compile against an auto-generated type stub + Mono.Cecil method-body patcher |
-| `tests/GameBench.Engine.Tests/` + `tests/GameBench.ScanFixture/` + `tests/GameBench.DecompilerFixture/` + `tests/GameBench.NativeFixture/` | Engine tests against controlled child process + compiled C# corpus + compiled C ELF corpus |
-| `tests/GameBench.Backend.Tests/` | Bridge-handler tests (`scanner.*`, `watch.*`, `tables.*`, snapshots, pointers, `decompiler.*` incl. patch/backup/revert + discovery/linking, `native.*`) |
+| `tests/GameBench.Engine.Tests/` + `tests/GameBench.ScanFixture/` + `tests/GameBench.DecompilerFixture/` + `tests/GameBench.NativeFixture/` | Engine tests against controlled child process + compiled C# corpus + compiled C ELF/PE corpora (permission/ptrace fixtures) |
+| `tests/GameBench.Backend.Tests/` | Bridge-handler tests (`scanner.*`, `watch.*`, `tables.*`, snapshots, pointers, `decompiler.*`, `native.*`/`mod.*`/`pe.*` incl. patch/debug/revert/journal) |
 
 The reusable bridge lives in its own sibling repo: [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md)
 (Rust host crate `rust/`, C# runtime `dotnet/TauriCSharpBridge/`, sample backend, tests, smoke script).
@@ -54,13 +61,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.6.0`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.7.0`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.6.0 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.7.0 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -179,6 +186,18 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 | `native.functions` | paged/filtered recovered native functions (`binaryId`, `filter?`, `offset?`, `limit?`) |
 | `native.function` | pseudo-C, CFG blocks, assembly instructions, calls, xrefs/callers, strings for a native function (`binaryId`, `address`) |
 | `native.strings` | paged/filtered printable `.rodata` strings of a native binary (`binaryId`, `filter?`, `offset?`, `limit?`) |
+| `native.assemble` | assemble simple x86-64 patch source with labels/relative jumps (`source`, `address?`) -> bytes/error |
+| `native.patch.elf.apply` / `revert` | patch on-disk ELF executable bytes at VA with backup + journal; hash-guarded restore (`patchId`) |
+| `native.patch.pe.apply` / `revert` | patch on-disk PE32+ executable bytes at VA with backup + journal; hash-guarded restore |
+| `native.patch.process.apply` / `revert` | patch live process memory via ptrace (`pid`, `address`, source/bytes) + journaled restore |
+| `native.patch.list` | list active/reverted native file/process patches from `patches/native-journal.jsonl` (`path?`) |
+| `native.debug.attach` / `detach` | attach a ptrace debug session (`pid`) / detach and resume; returns session id + registers |
+| `native.debug.setBreakpoint` / `removeBreakpoint` | software breakpoint (INT3) at `address` |
+| `native.debug.setWatchpoint` / `removeWatchpoint` | hardware 1/2/4/8-byte write watchpoint via DR0/DR7 |
+| `native.debug.continue` / `step` / `wait` | run/single-step/poll up to `timeoutMs`; returns stop reason, signal, target and registers |
+| `native.debug.registers` | read registers for a debug session |
+| `mod.compile` / `inject` / `list` | compile C mod to `.so` via gcc/clang (diagnostics), inject via ptrace remote dlopen (`pid`,`path`), list compiled mods |
+| `pe.load` / `pe.close` | open/close PE32+ x86-64 binary (`path`) -> `peId` + sections/imports/exports/strings/entry disassembly |
 
 Progress is emitted as the Tauri event `scanner.progress`
 (`{ kind, operationId, sessionId, workDone, workTotal, hitCount }`; `kind` = `scan`/`refine`/`refresh`/`pointer`). Value types: `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`,
@@ -234,11 +253,27 @@ filterable `.rodata` strings. Deterministic; unsupported instructions are never 
 + 2 new backend handler tests (`native.*` round-trip/errors) → **26 engine + 21 backend = 47 tests**. The Bridge demo
 tab was removed (the bridge remains exercised by backend handlers/tests and the sibling bridge smoke).
 
+**M6 native patch/debug/modules (v0.7.0):** Native workbench exposes a **Native patch & journal** card (simple
+x86-64 assembler + raw hex, target opened ELF/PE on disk with backups/journal/hash-guarded revert or live process
+memory via ptrace), a **Live ptrace debugger** card (software breakpoints, single-step, registers, hardware write
+watchpoints, detach), and **Native mod module compile & inject** (gcc/clang `-shared -fPIC` to local data dir,
+diagnostics, ptrace remote `dlopen` injection in a stopped single-thread target). Patch journal is
+`.../patches/native-journal.jsonl` with corrupt-tail skipping. Native **copy pseudo-C / download report** actions
+are in the function detail pane. Module compilation at runtime requires gcc/clang; tests compile C fixtures with
+gcc/clang and PE fixtures with clang+lld-link.
+
+**M7 PE/Proton analysis + polish (v0.7.0):** PE32+ x86-64 parser (`PeBinary`) shows sections/image base/entry RVA+VA/
+imports with IAT/exports/strings and decodes entry-point instructions; running-game discovery flags PE candidates
+(`Open PE`); on-disk PE patch uses VA->executable raw offset mapping with the same backup/journal/revert rules.
+Live game processes under Wine/Proton remain limited to host ptrace/ELF/memory paths already supported; PE live
+patching/hooking strategy is documented as future hardening. See `docs/PERFORMANCE.md` for indicative timings/RSS and
+security/robustness notes. Tests: 32 engine + 26 backend = 58.
+
 ## Tests / checks
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 26 engine tests + 21 backend handler tests = 47
+dotnet test GameBench.slnx             # 32 engine tests + 26 backend handler tests = 58 (needs gcc/clang + lld-link for fixtures)
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh

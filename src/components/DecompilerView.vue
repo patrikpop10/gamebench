@@ -17,13 +17,24 @@ import {
   type DecompilerXrefsResponse,
   type ManagedMethodInfo,
   type ManagedTypeSummary,
+  type ModCompileResponse,
+  type ModInjectResponse,
+  type NativeAssembleResponse,
   type NativeBinaryInfoJson,
+  type NativeDebugAttachResponse,
+  type NativeDebugRegisters,
+  type NativeDebugStopResponse,
   type NativeFunctionDetailResponse,
   type NativeFunctionsResponse,
   type NativeFunctionSummaryJson,
   type NativeLoadResponse,
+  type NativePatchListResponse,
+  type NativePatchRecord,
+  type NativePatchRevertResponse,
   type NativeStringsResponse,
   type PatchRecord,
+  type PeBinaryInfoJson,
+  type PeLoadResponse,
   type PatchesResponse,
   type RevertPatchResponse,
   type ScannerProcess,
@@ -69,6 +80,51 @@ const nativeStringTotal = ref(0);
 const nativeStringFilter = ref("");
 const nativeStringsBusy = ref(false);
 const nativeStringsError = ref("");
+
+// M6: native patches, debugger, mod compile/inject. M7: PE analysis.
+const patchTarget = ref<"elf" | "pe" | "process">("elf");
+const patchAddress = ref("");
+const patchPid = ref("");
+const patchSource = ref("mov eax, 42\nret");
+const patchAssembler = ref(true);
+const patchNote = ref("");
+const patchPreview = ref<NativeAssembleResponse | null>(null);
+const patchBusy = ref(false);
+const nativePatchError = ref("");
+const nativePatchNotice = ref("");
+const nativePatches = ref<NativePatchRecord[]>([]);
+const patchRevertBusy = ref<string | null>(null);
+
+const debugPid = ref("");
+const debugSessionId = ref<string | null>(null);
+const debugRegisters = ref<NativeDebugRegisters | null>(null);
+const debugStop = ref<NativeDebugStopResponse | null>(null);
+const debugBreakpointAddress = ref("");
+const debugWatchpointAddress = ref("");
+const debugWatchLength = ref(4);
+const debugTimeoutMs = ref(2000);
+const debugBusy = ref(false);
+const debugError = ref("");
+const debugNotice = ref("");
+
+const modName = ref("gamebench_mod");
+const modSource = ref("");
+const modExtraFlags = ref("");
+const modBusy = ref(false);
+const modError = ref("");
+const modNotice = ref("");
+const modResult = ref<ModCompileResponse | null>(null);
+const modInjectPid = ref("");
+const modInjectPath = ref("");
+
+const pePathInput = ref("");
+const peId = ref<string | null>(null);
+const peInfo = ref<PeBinaryInfoJson | null>(null);
+const peBusy = ref(false);
+const peError = ref("");
+const nativeDetailNotice = ref("");
+const nativeDetailError = ref("");
+const debugWatchOptions = [1, 2, 4, 8];
 
 const types = ref<ManagedTypeSummary[]>([]);
 const typeTotal = ref(0);
@@ -131,7 +187,11 @@ const busy = computed(
     gameProcessesBusy.value ||
     discoverBusy.value ||
     nativeBusy.value ||
-    nativeFunctionBusy.value,
+    nativeFunctionBusy.value ||
+    patchBusy.value ||
+    debugBusy.value ||
+    modBusy.value ||
+    peBusy.value,
 );
 
 const gameMatchingProcesses = computed(() => {
@@ -249,6 +309,8 @@ function openDiscoveredBinary(candidate: DecompilerBinaryCandidate): void {
     void openAssembly(candidate.path);
   } else if (candidate.isElf) {
     void openNativeBinary(candidate.path);
+  } else if (candidate.isPe) {
+    void openPeBinary(candidate.path);
   }
 }
 
@@ -286,6 +348,8 @@ async function openNativeBinary(pathOverride?: string): Promise<void> {
     nativeId.value = response.binaryId;
     nativeInfo.value = response.info;
     nativePathInput.value = response.info.path;
+    patchTarget.value = "elf";
+    await loadNativePatches();
     resetNativeView();
     await Promise.all([loadNativeFunctions(true), loadNativeStrings(true)]);
   } catch (error) {
@@ -753,6 +817,352 @@ async function linkWatch(watch: WatchItem): Promise<void> {
   }
 }
 
+function parsePositivePid(text: string): number | null {
+  const parsed = Number(text.trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function useDiscoveredPid(target: "patch" | "debug" | "mod"): void {
+  if (gameSelectedPid.value === null) return;
+  const value = String(gameSelectedPid.value);
+  if (target === "patch") patchPid.value = value;
+  else if (target === "debug") debugPid.value = value;
+  else modInjectPid.value = value;
+}
+
+function useSelectedNativeFunctionAddress(): void {
+  if (nativeSelectedFunction.value) patchAddress.value = nativeSelectedFunction.value.address;
+}
+
+async function loadNativePatches(): Promise<void> {
+  try {
+    const response = await call<NativePatchListResponse>("native.patch.list", {
+      path: nativeInfo.value?.path || peInfo.value?.path || undefined,
+    });
+    nativePatches.value = response.patches ?? [];
+  } catch (error) {
+    nativePatchError.value = errorMessage(error);
+  }
+}
+
+async function assemblePatchPreview(): Promise<void> {
+  nativePatchError.value = "";
+  patchPreview.value = null;
+  try {
+    patchPreview.value = await call<NativeAssembleResponse>("native.assemble", {
+      source: patchSource.value,
+      address: patchAddress.value.trim() || "0",
+    });
+  } catch (error) {
+    nativePatchError.value = errorMessage(error);
+  }
+}
+
+async function applyNativePatch(): Promise<void> {
+  if (!patchAddress.value.trim()) {
+    nativePatchError.value = "Enter a patch address (hex).";
+    return;
+  }
+  if (!patchSource.value.trim()) {
+    nativePatchError.value = "Enter assembly or hex patch bytes.";
+    return;
+  }
+  patchBusy.value = true;
+  nativePatchError.value = "";
+  nativePatchNotice.value = "";
+  try {
+    if (patchTarget.value === "process") {
+      const pid = parsePositivePid(patchPid.value);
+      if (pid === null) throw new Error("Enter a positive process id for a live memory patch.");
+      const applied = await call<NativePatchRecord>("native.patch.process.apply", {
+        pid,
+        address: patchAddress.value.trim(),
+        source: patchSource.value,
+        assembler: patchAssembler.value,
+        note: patchNote.value.trim() || undefined,
+      });
+      nativePatchNotice.value = `Live process patch ${applied.id} applied to pid ${applied.pid} at ${applied.address}. Revive/revert via the journal below.`;
+      await loadNativePatches();
+    } else if (patchTarget.value === "elf") {
+      if (!nativeInfo.value) throw new Error("Open a native ELF binary first.");
+      const applied = await call<NativePatchRecord>("native.patch.elf.apply", {
+        path: nativeInfo.value.path,
+        address: patchAddress.value.trim(),
+        source: patchSource.value,
+        assembler: patchAssembler.value,
+        note: patchNote.value.trim() || undefined,
+      });
+      const path = nativeInfo.value.path;
+      nativePatchNotice.value = `ELF patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}. Reopening analysis.`;
+      await loadNativePatches();
+      await openNativeBinary(path);
+      nativePatchNotice.value = `ELF patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}.`;
+    } else {
+      if (!peInfo.value) throw new Error("Open a PE binary first.");
+      const applied = await call<NativePatchRecord>("native.patch.pe.apply", {
+        path: peInfo.value.path,
+        address: patchAddress.value.trim(),
+        source: patchSource.value,
+        assembler: patchAssembler.value,
+        note: patchNote.value.trim() || undefined,
+      });
+      const path = peInfo.value.path;
+      nativePatchNotice.value = `PE patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}. Reopening analysis.`;
+      await loadNativePatches();
+      await openPeBinary(path);
+      nativePatchNotice.value = `PE patch ${applied.id} applied to ${applied.address}; backup: ${applied.backupPath}.`;
+    }
+  } catch (error) {
+    nativePatchError.value = errorMessage(error);
+  } finally {
+    patchBusy.value = false;
+  }
+}
+
+async function revertNativePatch(patch: NativePatchRecord): Promise<void> {
+  patchRevertBusy.value = patch.id;
+  nativePatchError.value = "";
+  nativePatchNotice.value = "";
+  try {
+    const stage = `native.patch.${patch.target}.revert`;
+    const response = await call<NativePatchRevertResponse>(stage, { patchId: patch.id });
+    await loadNativePatches();
+    if (patch.target === "elf" && nativeInfo.value?.path === patch.filePath) {
+      await openNativeBinary(patch.filePath);
+    } else if (patch.target === "pe" && peInfo.value?.path === patch.filePath) {
+      await openPeBinary(patch.filePath);
+    }
+    nativePatchNotice.value = `Reverted ${patch.target} patch ${response.patchId}.`;
+  } catch (error) {
+    nativePatchError.value = errorMessage(error);
+  } finally {
+    patchRevertBusy.value = null;
+  }
+}
+
+async function debugAttach(): Promise<void> {
+  const pid = parsePositivePid(debugPid.value);
+  if (pid === null) {
+    debugError.value = "Enter a positive process id to attach.";
+    return;
+  }
+  debugBusy.value = true;
+  debugError.value = "";
+  debugNotice.value = "";
+  try {
+    const response = await call<NativeDebugAttachResponse>("native.debug.attach", { pid });
+    debugSessionId.value = response.sessionId;
+    debugRegisters.value = response.registers;
+    debugStop.value = null;
+    debugNotice.value = `Attached to pid ${response.pid}. Process is stopped; set breakpoints/watchpoints then Continue or Step.`;
+  } catch (error) {
+    debugError.value = errorMessage(error);
+  } finally {
+    debugBusy.value = false;
+  }
+}
+
+async function debugDetach(): Promise<void> {
+  const id = debugSessionId.value;
+  if (!id) return;
+  debugBusy.value = true;
+  debugError.value = "";
+  try {
+    await call("native.debug.detach", { sessionId: id });
+    debugNotice.value = `Detached from ${id}; process resumed.`;
+    debugSessionId.value = null;
+    debugRegisters.value = null;
+    debugStop.value = null;
+  } catch (error) {
+    debugError.value = errorMessage(error);
+  } finally {
+    debugBusy.value = false;
+  }
+}
+
+async function runDebugAction(action: "setBreakpoint" | "removeBreakpoint" | "setWatchpoint" | "removeWatchpoint" | "continue" | "step" | "wait"): Promise<void> {
+  const id = debugSessionId.value;
+  if (!id) {
+    debugError.value = "Attach to a process first.";
+    return;
+  }
+  debugBusy.value = true;
+  debugError.value = "";
+  try {
+    if (action === "setBreakpoint" || action === "removeBreakpoint") {
+      if (!debugBreakpointAddress.value.trim()) throw new Error("Enter a breakpoint address.");
+      const response = await call<Record<string, unknown>>(`native.debug.${action}`, {
+        sessionId: id,
+        address: debugBreakpointAddress.value.trim(),
+      });
+      debugNotice.value = action === "setBreakpoint"
+        ? `Breakpoint set at ${debugBreakpointAddress.value}`
+        : `Breakpoint removed (${String(response.removed ?? false)})`;
+    } else if (action === "setWatchpoint") {
+      if (!debugWatchpointAddress.value.trim()) throw new Error("Enter a watchpoint address.");
+      await call(`native.debug.setWatchpoint`, {
+        sessionId: id,
+        address: debugWatchpointAddress.value.trim(),
+        length: debugWatchLength.value,
+      });
+      debugNotice.value = `Hardware write watchpoint set at ${debugWatchpointAddress.value} (${debugWatchLength.value} bytes)`;
+    } else if (action === "removeWatchpoint") {
+      await call(`native.debug.removeWatchpoint`, { sessionId: id });
+      debugNotice.value = "Watchpoint removed.";
+    } else {
+      const response = await call<NativeDebugStopResponse>(`native.debug.${action}`, {
+        sessionId: id,
+        timeoutMs: Math.max(0, Math.min(30000, Math.round(debugTimeoutMs.value))),
+      });
+      debugStop.value = response;
+      if (response.registers) debugRegisters.value = response.registers;
+      debugNotice.value = response.running
+        ? `Still running (wait ${debugTimeoutMs.value} ms timed out); call Wait or Continue again.`
+        : `Stop: ${response.reason}${response.breakpointAddress ? ` at ${response.breakpointAddress}` : ""}${response.watchpointAddress ? ` watchpoint ${response.watchpointAddress}` : ""}${response.signal ? ` signal=${response.signal}` : ""}`;
+    }
+  } catch (error) {
+    debugError.value = errorMessage(error);
+  } finally {
+    debugBusy.value = false;
+  }
+}
+
+async function compileMod(): Promise<void> {
+  if (!modSource.value.trim()) {
+    modError.value = "Write some C source for the mod module first.";
+    return;
+  }
+  modBusy.value = true;
+  modError.value = "";
+  modNotice.value = "";
+  modResult.value = null;
+  try {
+    const response = await call<ModCompileResponse>("mod.compile", {
+      source: modSource.value,
+      name: modName.value.trim() || undefined,
+      extraFlags: modExtraFlags.value.trim() || undefined,
+    });
+    modResult.value = response;
+    if (response.success) {
+      modInjectPath.value = response.path;
+      modNotice.value = `Compiled ${response.name}.so (${formatFileSize(response.sizeBytes)}) with ${response.compiler}.`;
+    } else {
+      modError.value = `Compile failed (exit ${response.exitCode}): ${response.diagnostics}`;
+    }
+  } catch (error) {
+    modError.value = errorMessage(error);
+  } finally {
+    modBusy.value = false;
+  }
+}
+
+async function injectMod(): Promise<void> {
+  const pid = parsePositivePid(modInjectPid.value);
+  if (pid === null) {
+    modError.value = "Enter a positive process id for injection.";
+    return;
+  }
+  const path = modInjectPath.value.trim() || modResult.value?.path || "";
+  if (!path) {
+    modError.value = "Compile a mod or enter a .so path first.";
+    return;
+  }
+  modBusy.value = true;
+  modError.value = "";
+  modNotice.value = "";
+  try {
+    const response = await call<ModInjectResponse>("mod.inject", { pid, path });
+    modNotice.value = `Injected ${response.libraryPath} into pid ${response.pid} (dlopen handle ${response.handle}).`;
+  } catch (error) {
+    modError.value = errorMessage(error);
+  } finally {
+    modBusy.value = false;
+  }
+}
+
+function resetPeView(): void {
+  peInfo.value = null;
+}
+
+async function openPeBinary(pathOverride?: string): Promise<void> {
+  const path = (pathOverride ?? pePathInput.value).trim();
+  if (!path) {
+    peError.value = "Enter a local PE .exe/.dll path first.";
+    return;
+  }
+  pePathInput.value = path;
+  peBusy.value = true;
+  peError.value = "";
+  try {
+    if (peId.value) {
+      const oldId = peId.value;
+      await call("pe.close", { peId: oldId }).catch(() => undefined);
+      peId.value = null;
+      resetPeView();
+    }
+    const response = await call<PeLoadResponse>("pe.load", { path });
+    peId.value = response.peId;
+    peInfo.value = response.info;
+    pePathInput.value = response.info.path;
+    patchTarget.value = "pe";
+    await loadNativePatches();
+  } catch (error) {
+    peError.value = errorMessage(error);
+  } finally {
+    peBusy.value = false;
+  }
+}
+
+async function closePeBinary(): Promise<void> {
+  const id = peId.value;
+  if (!id) return;
+  try {
+    await call("pe.close", { peId: id });
+  } catch {
+    // ignore
+  }
+  peId.value = null;
+  resetPeView();
+  peError.value = "";
+}
+
+function copySelectedPseudo(): void {
+  const fn = nativeSelectedFunction.value;
+  if (!fn) return;
+  nativeDetailNotice.value = "";
+  nativeDetailError.value = "";
+  try {
+    void navigator.clipboard.writeText(fn.pseudoC)
+      .then(() => { nativeDetailNotice.value = "Copied pseudo-C to clipboard."; })
+      .catch((error) => { nativeDetailError.value = errorMessage(error); });
+  } catch (error) {
+    nativeDetailError.value = errorMessage(error);
+  }
+}
+
+function downloadSelectedNative(): void {
+  const fn = nativeSelectedFunction.value;
+  if (!fn) return;
+  const baseName = `${nativeInfo.value?.fileName || "native"}_${nativeSelectedName.value || fn.name}`.replace(/[^a-zA-Z0-9_.-]/g, "_");
+  const content = `// ${fn.name} @ ${fn.address}\n// pseudo-C\n${fn.pseudoC}\n\n// assembly\n${fn.assembly}\n`;
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = baseName + ".txt";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  nativeDetailNotice.value = `Downloaded ${baseName}.txt.`;
+  nativeDetailError.value = "";
+}
+
+function useSelectedNativeBreakpoint(): void {
+  if (nativeSelectedFunction.value)
+    debugBreakpointAddress.value = nativeSelectedFunction.value.address;
+}
+
 function formatMethodLabel(method: ManagedMethodInfo): string {
   return `${method.token}  ·  ${method.signature}`;
 }
@@ -760,6 +1170,7 @@ function formatMethodLabel(method: ManagedMethodInfo): string {
 onMounted(() => {
   void consumeNavigationRequest();
   void loadGameProcesses();
+  void loadNativePatches();
 });
 
 watch(
@@ -777,6 +1188,12 @@ onBeforeUnmount(() => {
   }
   if (nativeId.value) {
     void call("native.close", { binaryId: nativeId.value }).catch(() => undefined);
+  }
+  if (peId.value) {
+    void call("pe.close", { peId: peId.value }).catch(() => undefined);
+  }
+  if (debugSessionId.value) {
+    void call("native.debug.detach", { sessionId: debugSessionId.value }).catch(() => undefined);
   }
 });
 </script>
@@ -931,10 +1348,18 @@ onBeforeUnmount(() => {
                 Open ELF
               </button>
               <button
+                v-else-if="candidate.isPe"
+                class="small primary"
+                :disabled="busy"
+                @click="openDiscoveredBinary(candidate)"
+              >
+                Open PE
+              </button>
+              <button
                 v-else
                 class="small ghost"
                 disabled
-                title="Only .NET PE assemblies and Linux ELF x86-64 binaries are supported now; PE native analysis is M7"
+                title="Supported formats: .NET PE assemblies, native ELF x86-64, PE32+ x86-64 analysis"
               >
                 Unsupported format
               </button>
@@ -1096,6 +1521,104 @@ onBeforeUnmount(() => {
       </div>
     </article>
 
+    <article class="card native-loader-card pe-card">
+      <div class="card-head">
+        <div>
+          <h3>PE analysis &amp; patching (M7)</h3>
+          <p class="muted native-lede">
+            Open a PE32+ x86-64 executable/DLL (for example a Wine/Proton game
+            binary). Parses sections, entry RVA/VA, imports/IAT, exports,
+            strings, and decodes the entry-point instructions; patches map from
+            VA to executable file offsets with backups/journal.
+          </p>
+        </div>
+      </div>
+      <div class="open-row">
+        <div class="grow">
+          <label class="field" for="pe-path">PE path</label>
+          <input
+            id="pe-path"
+            v-model="pePathInput"
+            type="text"
+            placeholder="/path/to/Game.exe or Game.dll"
+            :disabled="busy"
+            spellcheck="false"
+            @keyup.enter="openPeBinary()"
+          />
+        </div>
+        <button class="primary" :disabled="busy" @click="openPeBinary()">
+          {{ peBusy ? "Analyzing PE…" : "Open PE" }}
+        </button>
+        <button v-if="peId" class="ghost danger" :disabled="busy" @click="closePeBinary">
+          Close
+        </button>
+      </div>
+      <p v-if="peError" class="error">{{ peError }}</p>
+      <div v-if="peInfo" class="assembly-info native-info">
+        <div>
+          <span class="label">Binary</span>
+          <span class="mono">{{ peInfo.fileName }} · {{ peInfo.format }} · {{ peInfo.machine }} · {{ formatFileSize(peInfo.fileSize) }}</span>
+        </div>
+        <div>
+          <span class="label">Image</span>
+          <span class="mono">base {{ peInfo.imageBase }} · entry VA {{ peInfo.entryPointVa }} (RVA {{ peInfo.entryPointRva }})</span>
+        </div>
+        <div>
+          <span class="label">Tables</span>
+          <span>{{ peInfo.sectionCount }} sections · {{ peInfo.importCount }} imports · {{ peInfo.exportCount }} exports · {{ peInfo.stringCount }} strings</span>
+        </div>
+        <div v-if="peInfo.exports.length">
+          <span class="label">Exports</span>
+          <span class="import-chips">
+            <span v-for="exp in peInfo.exports.slice(0, 24)" :key="exp.va + exp.name" class="mono field-chip">
+              {{ exp.name }} @ {{ exp.va }}
+            </span>
+          </span>
+        </div>
+        <div v-if="peInfo.imports.length">
+          <span class="label">Imports</span>
+          <span class="import-chips">
+            <span v-for="(imp, idx) in peInfo.imports.slice(0, 32)" :key="imp.dll + imp.name + idx" class="mono field-chip">
+              {{ imp.dll }}!{{ imp.name }}
+            </span>
+          </span>
+        </div>
+        <div>
+          <span class="label">Sections</span>
+          <span class="import-chips">
+            <span v-for="sec in peInfo.sections" :key="sec.name" class="mono field-chip">
+              {{ sec.name }} @ RVA {{ sec.virtualAddress }}{{ sec.executable ? " (X)" : "" }}{{ sec.writable ? " (W)" : "" }}
+            </span>
+          </span>
+        </div>
+        <div class="mono path-text">{{ peInfo.path }}</div>
+      </div>
+      <div v-if="peInfo" class="pane">
+        <h4>Entry point decoded ({{ peInfo.entryInstructions.length }} instructions)</h4>
+        <div class="il-wrap">
+          <table class="il-table">
+            <thead><tr><th>Address</th><th>Bytes</th><th>Instruction</th></tr></thead>
+            <tbody>
+              <tr v-for="ins in peInfo.entryInstructions" :key="ins.address" :class="{ 'native-unsupported-row': ins.unsupported }">
+                <td class="mono">{{ ins.address }}</td>
+                <td class="mono">{{ ins.bytes }}</td>
+                <td class="mono">{{ ins.text }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div v-if="peInfo && peInfo.strings.length" class="pane">
+        <h4>Strings (first {{ Math.min(peInfo.strings.length, 64) }} of {{ peInfo.stringCount }})</h4>
+        <ul class="native-strings-list">
+          <li v-for="(item, idx) in peInfo.strings.slice(0, 64)" :key="idx">
+            <span class="mono muted">{{ item.va }}</span>
+            <span class="mono native-string-value">{{ item.value }}</span>
+          </li>
+        </ul>
+      </div>
+    </article>
+
     <div v-if="nativeId && nativeInfo" class="workbench native-workbench">
       <article class="card browser-card">
         <div class="card-head">
@@ -1162,8 +1685,16 @@ onBeforeUnmount(() => {
               >
                 {{ nativeSelectedFunction.fullySupported ? "supported subset" : `${nativeSelectedFunction.unsupportedCount} approximated` }}
               </span>
+              <button class="ghost small" :disabled="busy" @click="copySelectedPseudo">
+                Copy pseudo-C
+              </button>
+              <button class="ghost small" :disabled="busy" @click="downloadSelectedNative">
+                Download report
+              </button>
             </div>
           </div>
+          <p v-if="nativeDetailNotice" class="ok notice">{{ nativeDetailNotice }}</p>
+          <p v-if="nativeDetailError" class="error">{{ nativeDetailError }}</p>
           <div class="pane">
             <h4>Pseudo-C (best effort)</h4>
             <pre class="code-block">{{ nativeSelectedFunction.pseudoC }}</pre>
@@ -1282,6 +1813,247 @@ onBeforeUnmount(() => {
         <div v-if="nativeStrings.length < nativeStringTotal" class="actions">
           <button class="ghost" :disabled="busy" @click="loadNativeStrings(false)">
             Load more ({{ nativeStringTotal - nativeStrings.length }} left)
+          </button>
+        </div>
+      </article>
+    </div>
+
+    <div v-if="nativeId || peId" class="m6-panels">
+      <article class="card m6-card">
+        <div class="card-head">
+          <div>
+            <h3>Native patch &amp; journal (M6)</h3>
+            <p class="muted m6-lede">
+              Patch executable bytes with a small assembler or raw hex. Target a
+              native ELF/PE file on disk (backup + journal + hash-guarded revert)
+              or live process memory via ptrace. Single-player/offline use only;
+              keep backups.
+            </p>
+          </div>
+          <button class="ghost small" :disabled="busy" @click="loadNativePatches">
+            Refresh journal
+          </button>
+        </div>
+        <div class="m6-row">
+          <div>
+            <label class="field" for="patch-target">Patch target</label>
+            <select id="patch-target" v-model="patchTarget" :disabled="busy">
+              <option value="elf" :disabled="!nativeId">Open native ELF (disk)</option>
+              <option value="pe" :disabled="!peId">Open PE file (disk)</option>
+              <option value="process">Live process memory (ptrace)</option>
+            </select>
+          </div>
+          <div class="grow">
+            <label class="field" for="patch-address">Address (hex VA/RVA)</label>
+            <input
+              id="patch-address"
+              v-model="patchAddress"
+              type="text"
+              placeholder="e.g. 0x401196 or 0x140001030"
+              :disabled="busy"
+              spellcheck="false"
+            />
+          </div>
+          <div v-if="patchTarget === 'process'">
+            <label class="field" for="patch-pid">Process id</label>
+            <div class="m6-inline">
+              <input id="patch-pid" v-model="patchPid" type="text" placeholder="pid" :disabled="busy" />
+              <button class="ghost small" :disabled="busy" @click="useDiscoveredPid('patch')">Use game</button>
+            </div>
+          </div>
+        </div>
+        <label class="field" for="patch-source">Patch source</label>
+        <textarea
+          id="patch-source"
+          v-model="patchSource"
+          class="source-editor"
+          rows="4"
+          spellcheck="false"
+          :disabled="busy"
+        ></textarea>
+        <div class="m6-row m6-row-end">
+          <label class="toggle-row m6-toggle">
+            <input v-model="patchAssembler" type="checkbox" />
+            <span>Simple x86-64 assembler (unchecked = raw hex bytes)</span>
+          </label>
+          <div class="grow">
+            <label class="field" for="patch-note">Note</label>
+            <input id="patch-note" v-model="patchNote" type="text" placeholder="optional note" :disabled="busy" />
+          </div>
+          <button class="ghost" :disabled="busy" @click="assemblePatchPreview">Assemble preview</button>
+          <button class="primary" :disabled="busy" @click="applyNativePatch">
+            {{ patchBusy ? "Applying…" : "Apply patch" }}
+          </button>
+          <button
+            v-if="nativeSelectedFunction"
+            class="ghost small"
+            :disabled="busy"
+            @click="useSelectedNativeFunctionAddress"
+          >
+            Use selected function
+          </button>
+        </div>
+        <p v-if="patchPreview" class="muted mono m6-preview">
+          <template v-if="patchPreview.success">assembled {{ patchPreview.length }} bytes: {{ patchPreview.bytesHex }}</template>
+          <template v-else>assembly error: {{ patchPreview.error }}</template>
+        </p>
+        <p v-if="nativePatchNotice" class="ok notice">{{ nativePatchNotice }}</p>
+        <p v-if="nativePatchError" class="error">{{ nativePatchError }}</p>
+        <ul v-if="nativePatches.length" class="patch-list native-patch-list">
+          <li v-for="patch in nativePatches" :key="patch.id">
+            <div class="patch-main">
+              <div>
+                <span class="chip" :class="patch.active ? 'chip-warn' : 'chip-ok'">
+                  {{ patch.active ? "active" : "reverted" }}
+                </span>
+                <span class="mono patch-signature">{{ patch.target }} · {{ patch.address }}</span>
+              </div>
+              <div class="muted patch-meta">
+                {{ patch.id }} · {{ patch.target === "process" ? `pid ${patch.pid}` : patch.filePath }} · {{ patch.appliedAtUtc }}
+                <template v-if="patch.note"> · {{ patch.note }}</template>
+              </div>
+              <div class="muted mono patch-backup">
+                orig {{ patch.originalBytesHex }} → patch {{ patch.patchedBytesHex }}
+              </div>
+            </div>
+            <button
+              v-if="patch.active"
+              class="small ghost danger"
+              :disabled="busy"
+              @click="revertNativePatch(patch)"
+            >
+              {{ patchRevertBusy === patch.id ? "Reverting…" : "Revert" }}
+            </button>
+          </li>
+        </ul>
+        <p v-else class="muted hint">No native patches recorded in the journal yet.</p>
+      </article>
+
+      <article class="card m6-card">
+        <div class="card-head">
+          <div>
+            <h3>Live ptrace debugger (M6)</h3>
+            <p class="muted m6-lede">
+              Software breakpoints (INT3), single-step, register view, hardware
+              write watchpoint (DR0/DR7). Best-effort single-thread focus; ptrace
+              permissions follow Linux yama rules. Attach stops the selected
+              thread; detach resumes it.
+            </p>
+          </div>
+          <span v-if="debugSessionId" class="chip chip-ok mono">{{ debugSessionId }}</span>
+        </div>
+        <div class="m6-row m6-row-end">
+          <div>
+            <label class="field" for="debug-pid">Process id</label>
+            <div class="m6-inline">
+              <input id="debug-pid" v-model="debugPid" type="text" placeholder="pid" :disabled="busy" />
+              <button class="ghost small" :disabled="busy" @click="useDiscoveredPid('debug')">Use game</button>
+            </div>
+          </div>
+          <div class="small-input">
+            <label class="field" for="debug-timeout">Timeout (ms)</label>
+            <input id="debug-timeout" v-model.number="debugTimeoutMs" type="number" min="0" max="30000" :disabled="busy" />
+          </div>
+          <button class="primary" :disabled="busy || !!debugSessionId" @click="debugAttach">Attach</button>
+          <button class="ghost danger" :disabled="busy || !debugSessionId" @click="debugDetach">Detach</button>
+        </div>
+        <template v-if="debugSessionId">
+          <div class="m6-row m6-row-end">
+            <div class="grow">
+              <label class="field" for="debug-bp">Breakpoint address</label>
+              <input id="debug-bp" v-model="debugBreakpointAddress" type="text" placeholder="e.g. 0x401196" :disabled="busy" />
+            </div>
+            <button class="ghost small" :disabled="busy || !nativeSelectedFunction" @click="useSelectedNativeBreakpoint">Use selected fn</button>
+            <button class="ghost" :disabled="busy" @click="runDebugAction('setBreakpoint')">Set breakpoint</button>
+            <button class="ghost" :disabled="busy" @click="runDebugAction('removeBreakpoint')">Remove</button>
+          </div>
+          <div class="m6-row m6-row-end">
+            <div class="grow">
+              <label class="field" for="debug-wp">Hardware watchpoint address (write)</label>
+              <input id="debug-wp" v-model="debugWatchpointAddress" type="text" placeholder="e.g. 0x404048" :disabled="busy" />
+            </div>
+            <div class="small-input">
+              <label class="field" for="debug-wp-len">Length</label>
+              <select id="debug-wp-len" v-model.number="debugWatchLength" :disabled="busy">
+                <option v-for="len in debugWatchOptions" :key="len" :value="len">{{ len }}</option>
+              </select>
+            </div>
+            <button class="ghost" :disabled="busy" @click="runDebugAction('setWatchpoint')">Set watchpoint</button>
+            <button class="ghost" :disabled="busy" @click="runDebugAction('removeWatchpoint')">Remove</button>
+          </div>
+          <div class="actions">
+            <button class="primary" :disabled="busy" @click="runDebugAction('continue')">Continue</button>
+            <button class="ghost" :disabled="busy" @click="runDebugAction('step')">Single step</button>
+            <button class="ghost" :disabled="busy" @click="runDebugAction('wait')">Wait</button>
+          </div>
+        </template>
+        <p v-if="debugNotice" class="ok notice">{{ debugNotice }}</p>
+        <p v-if="debugError" class="error">{{ debugError }}</p>
+        <p v-if="debugStop" class="muted mono m6-preview">
+          running={{ debugStop.running }} · exited={{ debugStop.exited }} · reason={{ debugStop.reason }}
+          · signal={{ debugStop.signal }}
+          <template v-if="debugStop.breakpointAddress"> · bp={{ debugStop.breakpointAddress }}</template>
+          <template v-if="debugStop.watchpointAddress"> · wp={{ debugStop.watchpointAddress }}</template>
+        </p>
+        <div v-if="debugRegisters" class="register-grid">
+          <span v-for="(value, name) in debugRegisters" :key="name" class="mono field-chip register-chip">
+            {{ name }}={{ value }}
+          </span>
+        </div>
+      </article>
+
+      <article class="card m6-card">
+        <div class="card-head">
+          <div>
+            <h3>Native mod module compile &amp; inject (M6)</h3>
+            <p class="muted m6-lede">
+              Compiles a C source to a shared library with the system compiler
+              (gcc/clang) into your local data directory, then injects it into a
+              stopped target via ptrace remote <code>dlopen</code>. Constructors
+              run in the target process. Single-player/offline only.
+            </p>
+          </div>
+          <button class="ghost small" :disabled="busy" @click="useDiscoveredPid('mod')">Use game pid</button>
+        </div>
+        <div class="m6-row m6-row-end">
+          <div>
+            <label class="field" for="mod-name">Module name</label>
+            <input id="mod-name" v-model="modName" type="text" :disabled="busy" />
+          </div>
+          <div class="grow">
+            <label class="field" for="mod-flags">Extra compiler flags (optional, space-separated)</label>
+            <input id="mod-flags" v-model="modExtraFlags" type="text" placeholder="-lm" :disabled="busy" />
+          </div>
+        </div>
+        <label class="field" for="mod-source">Mod C source</label>
+        <textarea
+          id="mod-source"
+          v-model="modSource"
+          class="source-editor"
+          rows="7"
+          spellcheck="false"
+          :disabled="busy"
+          placeholder="#include &lt;stdio.h&gt;&#10;__attribute__((constructor)) static void on_load(void) { /* ... */ }"
+        ></textarea>
+        <div class="actions">
+          <button class="primary" :disabled="busy || !modSource.trim()" @click="compileMod">
+            {{ modBusy ? "Compiling…" : "Compile .so" }}
+          </button>
+        </div>
+        <p v-if="modNotice" class="ok notice">{{ modNotice }}</p>
+        <p v-if="modError" class="error">{{ modError }}</p>
+        <pre v-if="modResult && modResult.diagnostics" class="code-block m6-diagnostics">{{ modResult.diagnostics }}</pre>
+        <div class="m6-row m6-row-end">
+          <div class="grow">
+            <label class="field" for="mod-path">Compiled .so path</label>
+            <input id="mod-path" v-model="modInjectPath" type="text" placeholder="/path/to/mod.so" :disabled="busy" />
+          </div>
+          <div>
+            <label class="field" for="mod-pid">Target pid</label>
+            <input id="mod-pid" v-model="modInjectPid" type="text" placeholder="pid" :disabled="busy" />
+          </div>
+          <button class="primary" :disabled="busy || !modInjectPath.trim()" @click="injectMod">
+            {{ modBusy ? "Injecting…" : "Inject via dlopen" }}
           </button>
         </div>
       </article>
@@ -1911,6 +2683,79 @@ onBeforeUnmount(() => {
 
 .native-string-value {
   overflow-wrap: anywhere;
+}
+
+.m6-panels {
+  display: grid;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+
+.m6-card {
+  margin-bottom: 0;
+}
+
+.m6-lede {
+  margin: 0;
+  max-width: 800px;
+  font-size: 0.82rem;
+}
+
+.m6-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.m6-row-end {
+  align-items: flex-end;
+}
+
+.m6-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.m6-inline input {
+  width: 110px;
+}
+
+.m6-toggle {
+  margin-top: 0;
+  align-items: center;
+}
+
+.m6-preview {
+  margin: 10px 0 0;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.m6-diagnostics {
+  margin-top: 10px;
+  max-height: 220px;
+}
+
+.native-patch-list {
+  margin-top: 12px;
+}
+
+.register-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.register-chip {
+  font-size: 0.72rem;
+}
+
+.pe-card {
+  margin-bottom: 18px;
 }
 
 .open-row,

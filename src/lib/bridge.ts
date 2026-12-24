@@ -421,6 +421,7 @@ export interface DecompilerBinaryCandidate {
   kind: "managed" | "native" | string;
   isManaged: boolean;
   isElf?: boolean;
+  isPe?: boolean;
   sizeBytes: number;
 }
 
@@ -548,4 +549,164 @@ export interface NativeStringsResponse {
   offset: number;
   limit: number;
   strings: NativeStringEntry[];
+}
+
+export interface NativeAssembleResponse {
+  success: boolean;
+  bytesHex: string;
+  length: number;
+  error: string;
+}
+
+export interface NativePatchRecord {
+  id: string;
+  target: "elf" | "pe" | "process" | string;
+  active: boolean;
+  appliedAtUtc: string;
+  revertedAtUtc: string | null;
+  filePath?: string;
+  pid?: number;
+  address: string;
+  section?: string;
+  originalBytesHex: string;
+  patchedBytesHex: string;
+  backupPath?: string;
+  note: string;
+}
+
+export interface NativePatchListResponse {
+  patches: NativePatchRecord[];
+}
+
+export interface NativePatchRevertResponse {
+  reverted: boolean;
+  patchId: string;
+  target: string;
+  filePath?: string;
+  pid?: number;
+  address?: string;
+  revertedAtUtc: string;
+}
+
+export interface NativeDebugRegisters {
+  rip: string;
+  rsp: string;
+  rbp: string;
+  rax: string;
+  rbx: string;
+  rcx: string;
+  rdx: string;
+  rsi: string;
+  rdi: string;
+  r8: string;
+  r9: string;
+  r10: string;
+  r11: string;
+  r12: string;
+  r13: string;
+  r14: string;
+  r15: string;
+  eflags: string;
+}
+
+export interface NativeDebugAttachResponse {
+  sessionId: string;
+  pid: number;
+  registers: NativeDebugRegisters;
+}
+
+export interface NativeDebugStopResponse {
+  sessionId: string;
+  running: boolean;
+  exited: boolean;
+  signal: number;
+  reason: string;
+  breakpointAddress: string | null;
+  watchpointAddress: string | null;
+  registers: NativeDebugRegisters | null;
+}
+
+export interface ModCompileResponse {
+  success: boolean;
+  modId: string;
+  name: string;
+  sourcePath: string;
+  path: string;
+  sizeBytes: number;
+  compiler: string;
+  exitCode: number;
+  diagnostics: string;
+  createdAtUtc: string;
+}
+
+export interface ModInjectResponse {
+  injected: boolean;
+  pid: number;
+  libraryPath: string;
+  handle: string;
+}
+
+export interface PeSectionJson {
+  name: string;
+  virtualAddress: string;
+  virtualSize: number;
+  rawPointer: number;
+  rawSize: number;
+  executable: boolean;
+  writable: boolean;
+  characteristics: string;
+}
+
+export interface PeImportJson {
+  dll: string;
+  name: string;
+  iatRva: string;
+  iatVa: string;
+}
+
+export interface PeExportJson {
+  name: string;
+  ordinal: number;
+  rva: string;
+  va: string;
+  forwarder: string;
+}
+
+export interface PeStringJson {
+  va: string;
+  value: string;
+}
+
+export interface PeInstructionJson {
+  address: string;
+  length: number;
+  bytes: string;
+  text: string;
+  unsupported: boolean;
+}
+
+export interface PeBinaryInfoJson {
+  path: string;
+  fileName: string;
+  format: string;
+  machine: string;
+  imageBase: string;
+  entryPointRva: string;
+  entryPointVa: string;
+  sizeOfImage: number;
+  sectionCount: number;
+  importCount: number;
+  exportCount: number;
+  stringCount: number;
+  fileSize: number;
+  sections: PeSectionJson[];
+  imports: PeImportJson[];
+  exports: PeExportJson[];
+  strings: PeStringJson[];
+  entryInstructions: PeInstructionJson[];
+}
+
+export interface PeLoadResponse {
+  peId: string;
+  info: PeBinaryInfoJson;
 }

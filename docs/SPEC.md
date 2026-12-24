@@ -1,11 +1,10 @@
 # GameBench — local game workbench (SPEC)
 
-Status: **M0–M5 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0), memory scanner core
-(M1), watch/edit/freeze + snapshots/diff + saved tables + pointer scan (M2), managed .NET metadata/IL +
-decompiler workbench (M3), and managed edit/compile/apply + decompiled ↔ live memory links (M4) are built;
-M6+ (native live patch/debug/modules) remain planned. Reusable bridge:
-[`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation notes: §10 (M1), §11 (M2),
-§12 (M3), §13 (M4), §14 (M5).
+Status: **M0–M7 implemented.** Bridge + Vue shell (M0), scanner (M1), watch/snapshots/pointers (M2), managed
+decompiler (M3), managed edit/compile/apply + live links (M4), native ELF decompiler-lite (M5), native live
+patch/debug/modules (M6), and PE/Proton analysis + polish (M7) are built; M8 release hardening remains planned.
+Reusable bridge: [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation notes: §10 (M1),
+§11 (M2), §12 (M3), §13 (M4), §14 (M5), §15 (M6), §16 (M7).
 
 Working name: **GameBench** (placeholder; rename before any public release).
 
@@ -249,11 +248,11 @@ All binary formats are little-endian, versioned, with explicit sizes and CRC32 (
 | **M3 — Managed decompiler (metadata/IL)** ✅ | ECMA-335 reader, IL disassembly, C# decompilation for common patterns, assembly tree/search/xrefs, analysis cache | Corpus of compiled C# methods with normalized expectations; malformed assembly fuzz; viewer UI — **met except persistent analysis cache (deferred)**: 6 managed tests (IL decoder, metadata/search, straight-line decompile, branch/loop labels, xrefs, malformed fuzz), 2 backend handler tests (`decompiler.*`), Decompiler UI tab; metadata tables via in-box `System.Reflection.Metadata` over Anvil `MemoryMap`, IL decode via Anvil `BinReader`; §12 |
 | **M4 — Managed edit/compile/apply + linking** ✅ | In-app edit, Roslyn compile helper + diagnostics, DLL replace/backup/journal, restart/hot-load path; decompiled ↔ live memory links | End-to-end modify a sample C# game/test assembly, load, verify in memory; backup/revert tests — **met**: Roslyn compile preview + mapped diagnostics, Mono.Cecil method-body patch, atomic DLL replace, backup copy + JSONL journal + hash-guarded revert, patched fixture method executed in a collectible load context, original hash restored on revert, watch ↔ method links persisted in tables; restart-required semantics (no hot-load yet); §13 |
 | **M5 — Native ELF decompiler-lite** ✅ | ELF loader, x86-64 decoder, CFG/function recovery, xrefs/strings, IR + pseudo-C for common ops with asm fallback; analysis cache | Corpus of compiled C snippets; deterministic analysis; graceful unsupported-op fallback — **met**: `ElfBinary` + `X64Decoder` + `NativeBinary` + `NativeLifter`, compiled C fixture corpus with structural assertions, malformed/wrong-arch rejection, decoder random-byte fuzz, explicit unsupported `db`/comment fallback; per-loaded-binary analysis cache (persistent GBC1 cache deferred); native workbench UI + Open ELF; §14 |
-| **M6 — Native live patch/debug + mod modules** | Breakpoints/step/registers/watchpoints, byte patch assembler/trampolines, patch journal/revert; native mod module compile/inject (ELF) | Patch/verify/revert on fixture binaries/processes; crash-recovery of journal; updated demo game test |
-| **M7 — Proton/PE + polish** | PE/Wine/Proton support (analysis + memory + patch strategy), rich UI linking/notes/export, performance/hardening | Proton fixture; full e2e; perf/RSS budgets; security/robustness review |
+| **M6 — Native live patch/debug + mod modules** ✅ | Breakpoints/step/registers/watchpoints, byte patch assembler/trampolines, patch journal/revert; native mod module compile/inject (ELF) | Patch/verify/revert on fixture binaries/processes; crash-recovery of journal; updated demo game test — **met**: `X64Assembler`, `PtraceDebugger`/`NativeDebugSession`, ELF/process patch + backup/journal/hash-guarded revert, mod compile + inject; interactive `native_process` fixture executes patched functions, live patch/revert + corrupt journal tail + debugger handler round-trip tests; §15 |
+| **M7 — Proton/PE + polish** ✅ | PE/Wine/Proton support (analysis + memory + patch strategy), rich UI linking/notes/export, performance/hardening | Proton fixture; full e2e; perf/RSS budgets; security/robustness review — **met for PE fixture/analysis/patch + UI polish**: `PeBinary` + `pe_fixture.c`, PE disk patch/revert with backups/journal, discovery Open PE + PE card, copy/download reports, `docs/PERFORMANCE.md`; live Wine/Proton execution/injection remains M8 hardening; §16 |
 | **M8 — Release hardening** | Packaging, installer, docs/user guide, CI, AotSmoke for standalone engine binaries, permissions guidance | Package launch test; all gates green; known limits documented |
 
-Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 managed → M5/M6 native → M7/M8**.
+Engine building order is **M0–M7 done → M8 hardening**.
 (One mode can start earlier in parallel if the scanner core is extracted as a standalone library first.)
 
 ---
@@ -287,8 +286,8 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - **Anti-cheat/online games** unsupported; tool should refuse/warn for protected processes where detectable and
   document the single-player/offline boundary.
 - **Name & branding:** `GameBench` is a placeholder.
-- **Next step:** M6 native live patch/debug + mod modules; managed hot-load, persistent analysis caches, richer
-  property/generic editing, PE/Proton support can follow as hardening.
+- **Next step:** M8 release hardening (AotSmoke standalone engine helpers, packaging/CI checks, live Wine/Proton
+  strategy, persistent caches/hot-load, known-limits docs).
 
 ---
 
@@ -680,3 +679,60 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
     covers `.rela.plt`/PLT stubs; unusual PLT layouts may show `sub_...` labels instead of import names.
 - Native live patch/debug/module injection is M6; M5 is read-only analysis. Managed assembly workbench and native
     workbench are separate states; native functions are not yet linked to live process addresses/watch items.
+
+---
+
+## 15. M6 implementation notes (done)
+
+**Shipped**
+
+- Engine: `X64Assembler` (labels, relative jmp/call/jcc, mov imm, xor/inc/dec/add/sub eax, push/pop, db/hex,
+  `BuildAbsoluteJump` 14-byte trampoline, `BuildRelativeJump`, explicit errors); `PtraceDebugger` (ptrace via
+  `Anvil.Interop.DynamicLibrary`: attach/wait/continue/single-step/detach, registers, PEEK/POKE data/user, DR0/DR6/
+  DR7 watchpoint, siginfo, `InjectSharedLibrary` remote dlopen with stack scratch/return trap and OrigRax=-1
+  syscall-restart workaround); `NativeDebugSession` (INT3 breakpoints with step-over/reinsert, hardware write
+  watchpoint, stop classification, timeout wait, detach cleanup).
+- Backend: `NativePatchService` (`native.assemble`, ELF/PE disk patch at executable VA with backup + atomic replace +
+  `patches/native-journal.jsonl` + hash-guarded revert; live process patch via ptrace with journaled original bytes
+  and current-byte guard; corrupt/partial journal lines skipped); `NativeDebugService` + handlers; `ModService`
+  (`mod.compile` gcc/clang diagnostics to `data/mods/<id>/<name>.so`, `mod.inject` remote dlopen, `mod.list`);
+  consolidated `NativeHandlers`.
+- Frontend Decompiler: **Native patch & journal**, **Live ptrace debugger** (attach/detach, breakpoint/watchpoint,
+  continue/step/wait, stop info, register chips), **Native mod compile & inject**, copy pseudo-C / download report.
+- Fixtures/tests: `native_process.c` interactive fixture; engine `NativeDebuggerTests` (breakpoint/step/registers/
+  detach, hardware watchpoint, remote dlopen constructor marker); backend `NativePatchHandlerTests` (ELF patch/run/
+  revert/corrupt journal, live patch/revert + mod compile/inject marker, debug handler round-trip). Totals 32 engine +
+  26 backend = 58 tests.
+
+**Honest gaps**
+
+- Single-thread tracee focus; multi-thread games may stop only one thread and remote dlopen is unsafe if other
+  threads hold loader locks. No all-thread seize, signal UI, conditional breakpoints, read/execute watchpoints, or
+  stack/hex editor.
+- One hardware write watchpoint (DR0); live memory patches vanish with the process; disk journal still has the
+  rename-before-journal crash window (orphan backup/unjournaled patch), hinted in docs.
+- Mod compile requires system gcc/clang and ABI-compatible headers; injection assumes libc `dlopen` and stack
+  scratch; hardened/static targets fail gracefully. No hook framework/unload/ABI generation.
+- Single-player/offline boundary; no anti-cheat/online bypass.
+
+---
+
+## 16. M7 implementation notes (done)
+
+**Shipped**
+
+- `PeBinary` PE32+ x86-64 parser via Anvil `MemoryMap`: DOS/PE/COFF validation, optional header image base/entry
+  RVA/SizeOfImage/directories, sections, imports/IAT thunk names/VA, exports names/ordinals/forwarders, printable
+  strings, entry-point decode, VA→raw executable mapping; `PeService` (`pe.load|close`); PE disk patch/revert kinds
+  `pe-apply`/`pe-revert`; discovery `isPe` + `Open PE`; Decompiler **PE analysis & patching** card; copy/download
+  actions; `docs/PERFORMANCE.md` perf/RSS + security/robustness review.
+- Fixture/tests: `pe_fixture.c` compiled with clang+lld-link; engine `NativePeAndAssemblerTests` 3 tests; backend
+  `PeHandlerTests` 2 tests; totals 32 engine + 26 backend = 58 tests.
+
+**Honest gaps**
+
+- PE support is analysis + on-disk file patching (PE32+ x86-64); live PE process memory/debug/patch and Wine/Proton
+  injection/hooking strategy are deferred to M8 hardening. Automated CI validates PE parse + file patch/revert, not
+  execution under Wine/Proton; Proton game-root detection from a Wine process exe remains heuristic.
+- No PE32 (32-bit)/ARM64/TLS/callbacks/richer relocations; persistent disk analysis cache and managed hot-load remain
+  deferred.

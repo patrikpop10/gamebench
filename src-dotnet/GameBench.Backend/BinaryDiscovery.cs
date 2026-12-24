@@ -97,6 +97,7 @@ internal static class BinaryDiscovery
                 ["kind"] = candidate.Kind,
                 ["isManaged"] = candidate.IsManaged,
                 ["isElf"] = IsElfFile(candidate.Path),
+                ["isPe"] = IsPeFile(candidate.Path),
                 ["sizeBytes"] = candidate.SizeBytes,
             });
         }
@@ -260,6 +261,20 @@ internal static class BinaryDiscovery
             Span<byte> magic = stackalloc byte[4];
             return stream.Read(magic) == 4 &&
                    magic[0] == 0x7F && magic[1] == (byte)'E' && magic[2] == (byte)'L' && magic[3] == (byte)'F';
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsPeFile(string path)
+    {
+        try
+        {
+            using FileStream stream = File.OpenRead(path);
+            Span<byte> magic = stackalloc byte[2];
+            return stream.Read(magic) == 2 && magic[0] == (byte)'M' && magic[1] == (byte)'Z';
         }
         catch
         {

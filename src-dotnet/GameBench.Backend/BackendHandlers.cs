@@ -13,6 +13,10 @@ public static class BackendHandlers
     private static readonly DecompilerService Decompiler = new();
     private static readonly PatchService Patches = new(Decompiler);
     private static readonly NativeService Native = new();
+    private static readonly NativePatchService NativePatches = new();
+    private static readonly NativeDebugService NativeDebugger = new();
+    private static readonly ModService Mods = new();
+    private static readonly PeService Pe = new();
     private static Timer? _ticker;
     private static long _tickCount;
 
@@ -41,7 +45,7 @@ public static class BackendHandlers
         ScannerHandlers.Register(router, Scanner);
         WatchHandlers.Register(router, Watch);
         DecompilerHandlers.Register(router, Decompiler, Patches);
-        NativeHandlers.Register(router, Native);
+        NativeHandlers.Register(router, Native, NativePatches, NativeDebugger, Mods, Pe);
         return router;
     }
 

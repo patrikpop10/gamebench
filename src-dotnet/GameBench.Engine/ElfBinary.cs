@@ -535,6 +535,45 @@ public sealed class ElfBinary : IDisposable
 
     public byte[] GetBytes() => _bytes;
 
+    /// <summary>Maps a virtual address in an executable section/segment to its on-disk file offset.</summary>
+    public bool TryMapExecutableFileOffset(ulong address, int count, out long fileOffset, out string location)
+    {
+        EnsureLoaded();
+        if (count <= 0)
+            throw new ArgumentOutOfRangeException(nameof(count));
+        foreach (ElfSectionHeader section in _sections)
+        {
+            if ((section.Flags & 0x4) == 0) // SHF_EXECINSTR
+                continue;
+            if (address < section.Address || address + (ulong)count > section.Address + section.Size)
+                continue;
+            ulong delta = address - section.Address;
+            ulong offset = section.Offset + delta;
+            if (offset + (ulong)count > (ulong)_bytes.Length)
+                continue;
+            fileOffset = (long)offset;
+            location = section.Name;
+            return true;
+        }
+        foreach (ElfProgramHeader segment in _segments)
+        {
+            if (segment.Type != 1 || (segment.Flags & 1) == 0 || segment.FileSize == 0) // PF_X
+                continue;
+            if (address < segment.VirtualAddress || address + (ulong)count > segment.VirtualAddress + segment.FileSize)
+                continue;
+            ulong delta = address - segment.VirtualAddress;
+            ulong offset = segment.Offset + delta;
+            if (offset + (ulong)count > (ulong)_bytes.Length)
+                continue;
+            fileOffset = (long)offset;
+            location = "PT_LOAD executable";
+            return true;
+        }
+        fileOffset = 0;
+        location = "";
+        return false;
+    }
+
     public bool IsExecutableAddress(ulong address)
     {
         EnsureLoaded();
