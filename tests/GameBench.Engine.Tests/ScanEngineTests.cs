@@ -272,6 +272,56 @@ public class ScanEngineTests
     }
 
     [Fact]
+    public void NumericRangeScan_MatchesInclusiveValuesAndRefines()
+    {
+        using var fixture = new FixtureProcess();
+        ProcessSession session = ProcessSession.Open(fixture.Pid);
+        var engine = new ScanEngine(chunkSize: 512 * 1024, progressIntervalMs: 20, maxWorkers: 2);
+
+        long floatAddress = fixture.BaseAddress + FloatOffset;
+        ScanSessionState f32 = engine.StartScan(
+            session,
+            "range-f32",
+            ScanValueType.F32,
+            "123.49..123.51",
+            maxResults: 50_000,
+            scope: ScanScope.WritableOnly);
+        Assert.Contains(f32.Hits, hit => hit.Address == floatAddress);
+        uint raw123 = f32.Hits.Single(hit => hit.Address == floatAddress).RawValue is var raw && raw <= uint.MaxValue
+            ? (uint)raw
+            : 0;
+        Assert.Equal(123.5f, BitConverter.UInt32BitsToSingle(raw123));
+
+        session.WriteMemory(floatAddress, BitConverter.GetBytes(130.25f));
+        engine.RefineScan(session, f32, ScanCompare.Increased, null);
+        Assert.Contains(f32.Hits, hit => hit.Address == floatAddress);
+
+        long doubleAddress = fixture.BaseAddress + DoubleOffset;
+        ScanSessionState f64 = engine.StartScan(
+            session,
+            "range-f64",
+            ScanValueType.F64,
+            "456.74..456.76",
+            maxResults: 50_000,
+            scope: ScanScope.WritableOnly);
+        Assert.Contains(f64.Hits, hit => hit.Address == doubleAddress);
+
+        long u32Address = fixture.BaseAddress + U32Offset;
+        ScanSessionState u32 = engine.StartScan(
+            session,
+            "range-u32",
+            ScanValueType.U32,
+            "324508000..324509000",
+            maxResults: 50_000,
+            scope: ScanScope.WritableOnly);
+        ScanHit target = Assert.Single(u32.Hits, hit => hit.Address == u32Address);
+        Assert.Equal(0x13579BDFu, (uint)target.RawValue);
+
+        Assert.Throws<ArgumentException>(() =>
+            engine.StartScan(session, "bad-range", ScanValueType.F32, "10..5", maxResults: 100));
+    }
+
+    [Fact]
     public void MaxResults_CapsHitsAndMarksTruncated()
     {
         using var fixture = new FixtureProcess();

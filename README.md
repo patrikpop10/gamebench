@@ -49,13 +49,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.4.3`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.4.4`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.4.3 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.4.4 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -181,13 +181,16 @@ snapshots are binary `GBS1` files with CRC32 validation under `.../snapshots/` (
 Snapshots/diff require a numeric scan session and read the live value of each hit at save time. Pointer scan checks
 8-byte aligned words in writable readable regions (depth 1–8, maxResults ≤ 500, cancellable; progress kind `pointer`).
 
-**M2.1 scanner usability (v0.4.1/v0.4.3):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
+**M2.1 scanner usability (v0.4.1/v0.4.4):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
 values; `AllReadable` for read-only strings/patterns) and every hit carries a `region` label from `/proc/<pid>/maps`.
 `scanner.refreshValues` re-reads live values for numeric hits, updates their stored baseline, and reports
 `changedCount`/`unreadableCount`; the UI highlights changed rows and feeds directly into a Changed/Increased/Decreased
 refine. `scanner.refine` records up to 20 history steps and `scanner.undoRefine` restores the previous hit list/baseline
 and exact value. The UI adds quick refine buttons (Changed/Unchanged/Increased/Decreased), exact-value prefilling, and
-step-by-step guidance. `Max hits` defaults to 50,000 (cap 100,000); responses expose `maxResults`/`initialTruncated`,
+step-by-step guidance. **Percent helper + range scans (v0.4.4):** numeric scans accept `min..max` inclusive ranges
+(e.g. `0.365..0.375`, `36..38`) and percent syntax (`37%` → int `37` or float `0.37`); the UI suggests one-click
+`int`, `float range`, `double range` and `int×100` scans for a displayed percentage so rounded displays and 0..1 float
+storage are easy to find. `Max hits` defaults to 50,000 (cap 100,000); responses expose `maxResults`/`initialTruncated`,
 and the results panel warns prominently when the initial scan was capped (the usual reason an Increase/Changed refine
 returns 0 for a common value like gold=35) with a one-click path to undo, raise the cap, and re-scan. Zero-result
 refines show a checklist (truncated candidate list, wrong launcher process, wrong numeric type, reloaded save).
@@ -202,7 +205,7 @@ memory.
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 21 engine tests + 15 backend handler tests = 36
+dotnet test GameBench.slnx             # 22 engine tests + 16 backend handler tests = 38
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh

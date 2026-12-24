@@ -243,6 +243,36 @@ public class ScannerHandlerTests
     }
 
     [Fact]
+    public void RangeScan_ReturnsActualMatchedValues()
+    {
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        using var fixture = new FixtureProcess();
+        long targetAddress = fixture.BaseAddress + U32Offset;
+        string targetHex = $"0x{targetAddress:X}";
+
+        JsonObject scan = OkData("scanner.scan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["valueType"] = "U32",
+            ["value"] = "324508000..324509000",
+            ["maxResults"] = 50000,
+            ["scope"] = "WritableOnly",
+        });
+        JsonNode? hit = scan["hits"]!.AsArray()
+            .FirstOrDefault(node => node?["address"]?.GetValue<string>() == targetHex);
+        Assert.NotNull(hit);
+        Assert.Equal(InitialU32.ToString(CultureInfo.InvariantCulture), hit!["value"]!.GetValue<string>());
+        OkData("scanner.release", new JsonObject { ["sessionId"] = scan["sessionId"]!.GetValue<string>() });
+
+        ErrorResponse("scanner.scan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["valueType"] = "F32",
+            ["value"] = "10..5",
+        }, "Range minimum");
+    }
+
+    [Fact]
     public void Watch_AddSetUndoFreezeRemove_Workflow()
     {
         BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());

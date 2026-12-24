@@ -413,7 +413,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Managed decompiler (M3) is implemented in §12 and managed edit/compile/apply + linking (M4) in §13;
   native/patch milestones remain planned.
 
-**M2.1 scanner usability follow-up (done in v0.4.1, process picker v0.4.2, truncation clarity v0.4.3)**
+**M2.1 scanner usability follow-up (done in v0.4.1–v0.4.4)**
 
 - `ScanScope` (`AllReadable`, `WritableOnly`) on `ScanEngine.StartScan`/`scanner.scan`; writable-only skips
   non-writable mappings (UI default) to cut false hits for mutable game values; `AllReadable` remains available for
@@ -427,6 +427,14 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   50,000 (cap 100,000). Results panel shows the scanned process identity + a launcher-helper warning, an amber
   capped-scan banner (even after later refines), and a 0-candidates checklist (truncated initial list, wrong
   process/type, reloaded save) with Undo refine/Start new scan actions.
+- Percentages + ranges (v0.4.4): numeric `ParsedQuery.Parse` accepts inclusive range syntax `min..max`, decoded and
+  compared by type (`RangeContains` handles signed/unsigned/float/double and rejects NaN); `ProcessChunk` has a linear
+  per-byte range path (still parallel/cancellable/bounded; slower than SIMD exact search); hits store actual matched
+  raw values; `Compare(Exact)` on a range keeps values still inside the range; refine/refresh/undo all work on range
+  sessions. UI percent syntax normalizes `37%` → `37` (ints) / `0.37` (F32/F64); percentage helper computed from
+  numeric input offers `int`, `float range` (0..1 with display-rounding tolerance), `double range`, and scaled
+  `int×100` one-click scans (`scanCandidate` fills type/value and scans). Tests cover F32/F64/U32 ranges, refresh,
+  Increased refine and invalid range.
 - Refine history: `RefineScan` pushes the prior hit list/value/query/truncation before replacing state (cap 20);
   `UndoRefine` / `scanner.undoRefine` restores it. History is per scan session and does not undo writes to the
   process.
@@ -443,9 +451,12 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Tests: engine `WritableScope_RefreshValues_And_UndoRefine` (all hits in writable regions, refresh changed count,
   history restore) + argv[0] assertion; backend `WritableScope_RefreshValues_UndoRefine_Workflow` + invalid scope
   error + `ProcessClassificationTests` (reaper/runtime/shell wrappers, Unity game/display name, generic process);
-  truncation test asserts `maxResults` + `initialTruncated`. Totals 21 engine + 15 backend = 36 tests. Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned
-  scans and multi-type simultaneous scans are still not implemented; `Refresh values` is numeric-only and
-  highlights only the currently loaded preview rows (`changedCount` covers all hits).
+  truncation test asserts `maxResults` + `initialTruncated`. Totals 22 engine + 16 backend = 38 tests.
+  Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned scans and multi-type simultaneous scans
+  are still not implemented; `Refresh values` is numeric-only and
+  highlights only the currently loaded preview rows (`changedCount` covers all hits). Range scans are linear per-byte
+  (no SIMD range kernel) and wide ranges can hit the result cap quickly; percentages still require the right type
+  candidate among the helper choices. No ML candidate-ranking/model is used: scanning remains deterministic.
 
 ---
 
@@ -562,7 +573,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   exact original bytes/hash and original behavior (`13`); invalid source leaves file untouched; external
   `System.Math` imports remap fine; journal listing skips corrupt lines. Existing table test now also asserts
   link → save → load preserves `linkedMethod` and `unlink` clears it. Totals at M4: 20 engine + 12 backend = 32
-  tests; M2.1 scanner usability + process picker adds 1 engine + 3 backend → 36 total, Debug + Release green.
+  tests; M2.1 scanner usability + process picker + percent/range adds 2 engine + 4 backend → 38 total, Debug + Release green.
 
 **Honest gaps / deviations**
 

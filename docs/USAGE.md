@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.4.3` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.4.4` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -96,6 +96,13 @@ The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
    - **Writable only** (default) scans heap/stack/writable data and skips executable/read-only mappings; this
      removes most false hits for mutable values (health, ammo, gold, timers). Switch to **All readable memory**
      when searching for string constants or patterns in read-only data.
+   - Numeric values accept a plain value (`37`), percent syntax (`37%` → `37` for integer types or `0.37` for
+     F32/F64), or an inclusive **range** (`36.5..37.5`, `36..38`) for rounded/sliding values. Range scans check every
+     byte offset so they are slower than exact SIMD scans; keep ranges narrow.
+   - **Percentages**: when the Value field is numeric between 0 and 100 (or a typed `37%`), the **percentage helper**
+     row offers one-click scans: `int 37` (U32/I32), `float 0.365..0.375` (F32 0..1 with display-rounding range),
+     `double 0.365..0.375` (F64), and `int×100 3700` (scaled integer 0..10000). Pick the one that changes when you
+     alter the percentage in-game; then use `Refresh values` + `Changed`/`Increased` as usual.
    - Byte patterns accept hex tokens separated by spaces with wildcards: `DE AD ?? EF`, `48 8B ? 05`.
    - A progress bar streams `scanner.progress` events; `Cancel` calls `scanner.cancel` for the running
      `operationId`.
@@ -253,7 +260,7 @@ threading notes, and packaging guidance.
 
 ```bash
 dotnet build GameBench.slnx                    # engine + backend + tests
-dotnet test GameBench.slnx                     # 21 engine + 15 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
+dotnet test GameBench.slnx                     # 22 engine + 16 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -305,6 +312,12 @@ the folder next to the executable first, then the bundled resource directory, th
 - **`Unknown scan session`** — the session was released or the backend restarted (window reload); run `Scan` again.
 - **Scan is slow or returns huge hit counts** — scanning covers all readable regions; narrow the value type/scope,
   scan for a more distinctive value/pattern, or raise/lower `Max hits`. Cancel stops the operation.
+- **Finding a percentage value (e.g. 37%)** — the displayed `37%` may be stored as `int 37` (0..100), `float 0.37`
+  or `double 0.37` (0..1), or a scaled integer such as `3700` (0..10000). Use the **percentage helper** buttons under
+  the Value field: they fill type + value/range and scan immediately. Because displays round, the float/double helper
+  scans a narrow range (`0.365..0.375`) instead of only exact `0.37`. After scanning, change the percentage in-game,
+  press **Refresh values** and refine with `Changed`/`Increased`. Manual range syntax (`min..max`, e.g. `0.36..0.38`)
+  also works for sliders/progress bars whose value moves between reads.
 - **Increases/decreases refine returns 0 results even though the value changed** — check the amber truncation
   warning first: the default initial scan cap is 50,000 hits, and if it was reached the real address may never have
   been kept (common for small values like gold `35`). Click **Undo refine**, set `Max hits` to 100,000 (or scan for a
@@ -451,7 +464,7 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Decompiler editor/diagnostics/patch-history/watch-link UI, 2 new backend patch tests + link assertions
   (20 engine + 12 backend = 32 tests, incl. executing patched fixture method in a collectible load context and
   hash-checked revert).
-- **M2.1 scanner usability + process picker: done (v0.4.1/v0.4.3)** — `ProcessInfo.Executable` (argv[0]) and
+- **M2.1 scanner usability + process picker: done (v0.4.1/v0.4.4)** — `ProcessInfo.Executable` (argv[0]) and
   backend process classification (`kind`: `game`/`launcher`/`process`, `displayName`, `executable`), UI hides
   launcher helpers by default with toggle/hidden count, sorts likely games first, auto-selects visible filter match,
   shows Unity alias; `ScanScope` (`WritableOnly`/`AllReadable`) in `ScanEngine.StartScan`/`scanner.scan`; per-hit
@@ -461,6 +474,8 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   engine test + 3 new backend tests (process classification/display name; 21 engine + 15 backend = 36 tests).
   v0.4.3 adds `Max hits` default 50k / `maxResults` + `initialTruncated` fields, prominent capped-scan warning with
   "Set Max hits to 100,000", zero-result checklist with Undo refine/Start new scan, scanned-process identity in the
-  Results header and launcher-helper warning.
+  Results header and launcher-helper warning. v0.4.4 adds numeric `min..max` inclusive range scanning (`36.5..37.5`,
+  any byte offset; refine/refresh compatible), percent syntax (`37%`) and UI percentage-helper one-click scans
+  (`int`, `float range`, `double range`, `int×100`), 1 new engine + 1 new backend test (22 engine + 16 backend = 38).
 - **Next (M5/M6)**: native ELF decompiler-lite and native live patch/debug/module milestones; managed hot-load
   and richer property/generic editing can follow later.

@@ -235,7 +235,7 @@ const valuePlaceholder = computed(() => {
   switch (valueType.value) {
     case "F32":
     case "F64":
-      return "e.g. 123.5";
+      return "e.g. 123.5, 37%, or range 0.365..0.375";
     case "Utf8String":
       return "e.g. PlayerName";
     case "Utf16String":
@@ -243,9 +243,95 @@ const valuePlaceholder = computed(() => {
     case "BytePattern":
       return "hex bytes with wildcards, e.g. DE AD ?? EF";
     default:
-      return "integer value, e.g. 100";
+      return "e.g. 100, 37%, or range 36..38";
   }
 });
+
+interface PercentSuggestion {
+  label: string;
+  type: ScannerValueType;
+  value: string;
+  title: string;
+}
+
+function formatScanNumber(value: number): string {
+  return Number.parseFloat(value.toFixed(6)).toString();
+}
+
+function normalizeScanValue(text: string, type: ScannerValueType): string {
+  const trimmed = text.trim();
+  if (!trimmed.endsWith("%") || !NUMERIC_TYPES.includes(type)) return trimmed;
+  const numberText = trimmed.slice(0, -1).trim();
+  const parsed = Number(numberText);
+  if (!Number.isFinite(parsed)) return trimmed;
+  if (type === "F32" || type === "F64") return formatScanNumber(parsed / 100);
+  return String(Math.round(parsed));
+}
+
+const percentSuggestions = computed<PercentSuggestion[]>(() => {
+  if (!NUMERIC_TYPES.includes(valueType.value)) return [];
+  const raw = valueText.value.trim();
+  if (!raw || raw.includes("..")) return [];
+  const hasPercent = raw.endsWith("%");
+  const numberText = hasPercent ? raw.slice(0, -1).trim() : raw;
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(numberText)) return [];
+
+  const parsed = Number(numberText);
+  if (!Number.isFinite(parsed)) return [];
+
+  // Interpret 37 / 37% as 37 percent, and 0.37 typed with F32/F64 as 37 percent.
+  const pct =
+    hasPercent || !(valueType.value === "F32" || valueType.value === "F64")
+      ? parsed
+      : parsed <= 1
+        ? parsed * 100
+        : parsed;
+  if (pct < 0.5 || pct > 1000) return [];
+
+  const isWhole = Math.abs(pct - Math.round(pct)) < 1e-9;
+  const tolerancePct = isWhole ? 0.5 : 0.05;
+  const minFraction = (pct - tolerancePct) / 100;
+  const maxFraction = (pct + tolerancePct) / 100;
+  const fractionRange = `${formatScanNumber(minFraction)}..${formatScanNumber(maxFraction)}`;
+  const whole = Math.round(pct);
+
+  const suggestions: PercentSuggestion[] = [];
+  if (isWhole) {
+    suggestions.push({
+      label: `int ${whole}`,
+      type: "U32",
+      value: String(whole),
+      title: "Integer percentage stored 0..100 (U32; also covers I32 for positive values)",
+    });
+  }
+  suggestions.push({
+    label: `float ${fractionRange}`,
+    type: "F32",
+    value: fractionRange,
+    title: "32-bit float stored 0..1; range covers rounding of the displayed percentage",
+  });
+  suggestions.push({
+    label: `double ${fractionRange}`,
+    type: "F64",
+    value: fractionRange,
+    title: "64-bit double stored 0..1; range covers rounding of the displayed percentage",
+  });
+  if (isWhole) {
+    suggestions.push({
+      label: `int×100 ${whole * 100}`,
+      type: "U32",
+      value: String(whole * 100),
+      title: "Scaled integer percentage stored 0..10000 (e.g. 3700 = 37%)",
+    });
+  }
+  return suggestions;
+});
+
+function scanCandidate(type: ScannerValueType, value: string): void {
+  valueType.value = type;
+  valueText.value = value;
+  void scan();
+}
 
 const canScan = computed(
   () =>
@@ -370,7 +456,7 @@ async function scan(): Promise<void> {
     const response = await call<ScannerScanResponse>("scanner.scan", {
       pid: selectedPid.value,
       valueType: valueType.value,
-      value: valueText.value.trim(),
+      value: normalizeScanValue(valueText.value, valueType.value),
       maxResults: Math.max(1, Math.min(100000, Math.round(maxResults.value))),
       scope: scanScope.value,
       operationId: opId,
@@ -883,11 +969,30 @@ onBeforeUnmount(() => {
             />
           </div>
         </div>
+        <div v-if="percentSuggestions.length" class="percent-helper">
+          <span class="muted quick-label">
+            If {{ valueText.trim() }} means that percentage, try:
+          </span>
+          <button
+            v-for="suggestion in percentSuggestions"
+            :key="suggestion.label"
+            class="small ghost"
+            :disabled="busy"
+            :title="suggestion.title"
+            @click="scanCandidate(suggestion.type, suggestion.value)"
+          >
+            {{ suggestion.label }}
+          </button>
+        </div>
         <p class="muted hint">
           <strong>Writable only</strong> scans heap/stack/data and skips code and
           read-only data, which removes most false hits for mutable values like
           health, ammo, gold or timers. Switch to <strong>All readable memory</strong>
           for string constants/byte patterns that live in read-only sections.
+          Numeric values accept a plain number, <strong>percent syntax</strong>
+          (<code>37%</code> → int <code>37</code> or float <code>0.37</code>
+          depending on type), or an inclusive <strong>range</strong>
+          (<code>36.5..37.5</code>) for rounded/sliding values.
           <strong>Max hits</strong> defaults to 50,000: common values (like 35)
           can match many addresses, and anything beyond the cap is dropped
           before refine, so raise it to 100,000 if a scan reports truncation.
@@ -1134,6 +1239,9 @@ onBeforeUnmount(() => {
               The value uses a different type — try <code>U32</code> or
               <code>I32</code> for integer values, <code>F32</code>/<code>F64</code>
               for floats, or scan for the new known value with <strong>Exact</strong>.
+              For a <strong>percentage</strong>, click one of the helper buttons
+              under Value (`int`, `float range`, `double range`, `int×100`), or
+              enter a range like <code>36.5..37.5</code> if the display is rounded.
             </li>
             <li>
               The value changed by more than expected, the save was reloaded, or
@@ -1731,6 +1839,18 @@ button:disabled {
   align-items: center;
   gap: 8px;
   margin: 10px 0 2px;
+}
+
+.percent-helper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(79, 110, 247, 0.28);
+  border-radius: 9px;
+  background: rgba(79, 110, 247, 0.06);
 }
 
 .quick-label,

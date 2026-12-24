@@ -521,6 +521,36 @@ public sealed class ScanEngine
             return;
 
         ReadOnlySpan<byte> data = buffer[..bytesRead];
+        if (query.IsRange)
+        {
+            int offset = 0;
+            while (offset < maxStart)
+            {
+                if ((offset & 0x3FFF) == 0 &&
+                    (ctx.Cancellation.IsCancellationRequested || Volatile.Read(ref ctx.Failed) != 0))
+                {
+                    return;
+                }
+
+                ReadOnlySpan<byte> candidate = data.Slice(offset, patternLength);
+                if (query.RangeContains(candidate))
+                {
+                    int slot = Interlocked.Increment(ref ctx.TotalHits);
+                    if (slot > ctx.MaxResults)
+                    {
+                        Volatile.Write(ref ctx.Truncated, 1);
+                        break;
+                    }
+
+                    localHits.Add(new ScanHit(job.Address + offset, query.ReadRaw(candidate)));
+                }
+
+                offset++;
+            }
+
+            return;
+        }
+
         int search = 0;
         while (search < maxStart)
         {
@@ -636,7 +666,10 @@ public sealed class ScanEngine
             byte[] patternMask,
             bool hasWildcards,
             bool isNumeric,
-            ulong numericRaw)
+            ulong numericRaw,
+            bool isRange = false,
+            ulong rangeMinRaw = 0,
+            ulong rangeMaxRaw = 0)
         {
             Type = type;
             ValueText = valueText;
@@ -645,6 +678,9 @@ public sealed class ScanEngine
             HasWildcards = hasWildcards;
             IsNumeric = isNumeric;
             NumericRaw = numericRaw;
+            IsRange = isRange;
+            RangeMinRaw = rangeMinRaw;
+            RangeMaxRaw = rangeMaxRaw;
         }
 
         public ScanValueType Type { get; }
@@ -654,6 +690,9 @@ public sealed class ScanEngine
         public bool HasWildcards { get; }
         public bool IsNumeric { get; }
         public ulong NumericRaw { get; }
+        public bool IsRange { get; }
+        public ulong RangeMinRaw { get; }
+        public ulong RangeMaxRaw { get; }
         public int PatternLength => PatternValues.Length;
 
         public static ParsedQuery Parse(ScanValueType type, string valueText)
@@ -689,58 +728,81 @@ public sealed class ScanEngine
         private static ParsedQuery ParseNumeric(ScanValueType type, string valueText)
         {
             string text = valueText.Trim();
-            ulong raw;
             int width = NumericWidth(type);
-
-            switch (type)
+            int rangeIndex = text.IndexOf("..", StringComparison.Ordinal);
+            if (rangeIndex >= 0)
             {
-                case ScanValueType.U8:
-                    raw = ParseUnsigned(text, byte.MaxValue, type);
-                    break;
-                case ScanValueType.I8:
-                    raw = unchecked((ulong)(byte)ParseSigned(text, sbyte.MinValue, sbyte.MaxValue, type));
-                    break;
-                case ScanValueType.U16:
-                    raw = ParseUnsigned(text, ushort.MaxValue, type);
-                    break;
-                case ScanValueType.I16:
-                    raw = unchecked((ulong)(ushort)ParseSigned(text, short.MinValue, short.MaxValue, type));
-                    break;
-                case ScanValueType.U32:
-                    raw = ParseUnsigned(text, uint.MaxValue, type);
-                    break;
-                case ScanValueType.I32:
-                    raw = unchecked((ulong)(uint)ParseSigned(text, int.MinValue, int.MaxValue, type));
-                    break;
-                case ScanValueType.U64:
-                    if (!ulong.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out raw))
-                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
-                    break;
-                case ScanValueType.I64:
-                    if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long signed64))
-                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
-                    raw = unchecked((ulong)signed64);
-                    break;
-                case ScanValueType.F32:
-                    if (!float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float f))
-                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
-                    raw = BitConverter.SingleToUInt32Bits(f);
-                    break;
-                case ScanValueType.F64:
-                    if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
-                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
-                    raw = unchecked((ulong)BitConverter.DoubleToInt64Bits(d));
-                    break;
-                default:
-                    throw new ArgumentException($"Unsupported numeric type: {type}.", nameof(valueText));
+                string minText = text[..rangeIndex].Trim();
+                string maxText = text[(rangeIndex + 2)..].Trim();
+                if (minText.Length == 0 || maxText.Length == 0)
+                    throw new ArgumentException($"Range '{valueText}' needs both minimum and maximum (use e.g. 36.5..37.5).", nameof(valueText));
+
+                ulong minRaw = ParseNumericRaw(type, minText, valueText);
+                ulong maxRaw = ParseNumericRaw(type, maxText, valueText);
+                if (CompareRaw(type, minRaw, maxRaw) > 0)
+                    throw new ArgumentException($"Range minimum must not be greater than maximum ('{valueText}').", nameof(valueText));
+
+                byte[] rangeBytes = new byte[width];
+                for (int i = 0; i < width; i++)
+                    rangeBytes[i] = (byte)(minRaw >> (8 * i));
+                return new ParsedQuery(type, valueText, rangeBytes, AllOnes(width), false, true, 0, true, minRaw, maxRaw);
             }
 
+            ulong raw = ParseNumericRaw(type, text, valueText);
             byte[] bytes = new byte[width];
             for (int i = 0; i < width; i++)
                 bytes[i] = (byte)(raw >> (8 * i));
 
             ulong masked = width == 8 ? raw : raw & ((1UL << (width * 8)) - 1);
             return new ParsedQuery(type, valueText, bytes, AllOnes(width), false, true, masked);
+        }
+
+        private static ulong ParseNumericRaw(ScanValueType type, string text, string valueText)
+        {
+            switch (type)
+            {
+                case ScanValueType.U8:
+                    return ParseUnsigned(text, byte.MaxValue, type);
+                case ScanValueType.I8:
+                    return unchecked((ulong)(byte)ParseSigned(text, sbyte.MinValue, sbyte.MaxValue, type));
+                case ScanValueType.U16:
+                    return ParseUnsigned(text, ushort.MaxValue, type);
+                case ScanValueType.I16:
+                    return unchecked((ulong)(ushort)ParseSigned(text, short.MinValue, short.MaxValue, type));
+                case ScanValueType.U32:
+                    return ParseUnsigned(text, uint.MaxValue, type);
+                case ScanValueType.I32:
+                    return unchecked((ulong)(uint)ParseSigned(text, int.MinValue, int.MaxValue, type));
+                case ScanValueType.U64:
+                    if (!ulong.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong raw64))
+                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
+                    return raw64;
+                case ScanValueType.I64:
+                    if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long signed64))
+                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
+                    return unchecked((ulong)signed64);
+                case ScanValueType.F32:
+                    if (!float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float f))
+                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
+                    return BitConverter.SingleToUInt32Bits(f);
+                case ScanValueType.F64:
+                    if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+                        throw new ArgumentException($"Value '{valueText}' is not a valid {type}.", nameof(valueText));
+                    return unchecked((ulong)BitConverter.DoubleToInt64Bits(d));
+                default:
+                    throw new ArgumentException($"Unsupported numeric type: {type}.", nameof(valueText));
+            }
+        }
+
+        public bool RangeContains(ReadOnlySpan<byte> bytes) => RangeContainsRaw(ReadRaw(bytes));
+
+        public bool RangeContainsRaw(ulong raw)
+        {
+            if (Type == ScanValueType.F32 && float.IsNaN(BitConverter.UInt32BitsToSingle((uint)raw)))
+                return false;
+            if (Type == ScanValueType.F64 && double.IsNaN(BitConverter.Int64BitsToDouble(unchecked((long)raw))))
+                return false;
+            return CompareRaw(Type, raw, RangeMinRaw) >= 0 && CompareRaw(Type, raw, RangeMaxRaw) <= 0;
         }
 
         private static ParsedQuery ParseBytePattern(string valueText)
@@ -900,7 +962,7 @@ public sealed class ScanEngine
 
             return compare switch
             {
-                ScanCompare.Exact => currentRaw == NumericRaw,
+                ScanCompare.Exact => IsRange ? RangeContainsRaw(currentRaw) : currentRaw == NumericRaw,
                 ScanCompare.Changed => currentRaw != previousRaw,
                 ScanCompare.Unchanged => currentRaw == previousRaw,
                 ScanCompare.Increased => CompareValues(currentRaw, previousRaw) > 0,
@@ -909,9 +971,11 @@ public sealed class ScanEngine
             };
         }
 
-        private int CompareValues(ulong left, ulong right)
+        private int CompareValues(ulong left, ulong right) => CompareRaw(Type, left, right);
+
+        private static int CompareRaw(ScanValueType type, ulong left, ulong right)
         {
-            switch (Type)
+            switch (type)
             {
                 case ScanValueType.U8:
                     return ((byte)left).CompareTo((byte)right);
@@ -942,7 +1006,7 @@ public sealed class ScanEngine
                     return CompareDouble(a, b);
                 }
                 default:
-                    throw new InvalidOperationException($"Type {Type} is not numeric.");
+                    throw new InvalidOperationException($"Type {type} is not numeric.");
             }
         }
 
