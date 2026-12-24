@@ -322,6 +322,11 @@ export interface DecompilerDecompileResponse {
   typeToken: string;
   declaringType: string;
   signature: string;
+  returnType: string;
+  isStatic: boolean;
+  isConstructor: boolean;
+  isGeneric: boolean;
+  isAbstract: boolean;
   source: string;
   editTemplate: string;
   fullySupported: boolean;

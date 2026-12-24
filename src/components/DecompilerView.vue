@@ -167,6 +167,18 @@ const patchesBusy = ref(false);
 const patchesError = ref("");
 const revertBusy = ref<string | null>(null);
 
+// One-click managed method recipes ("simple mods").
+const simpleModValue = ref("");
+const simpleModBusy = ref<string | null>(null);
+const simpleModNotice = ref("");
+const simpleModError = ref("");
+
+// One-click native function recipes ("simple mods").
+const nativeModValue = ref("");
+const nativeModBusy = ref<string | null>(null);
+const nativeModNotice = ref("");
+const nativeModError = ref("");
+
 // Live watchlist linking state.
 const linkPanelOpen = ref(false);
 const watches = ref<WatchItem[]>([]);
@@ -185,6 +197,8 @@ const busy = computed(
     xrefsBusy.value ||
     compileBusy.value ||
     applyBusy.value ||
+    simpleModBusy.value !== null ||
+    nativeModBusy.value !== null ||
     patchesBusy.value ||
     revertBusy.value !== null ||
     gameProcessesBusy.value ||
@@ -196,6 +210,69 @@ const busy = computed(
     modBusy.value ||
     peBusy.value,
 );
+
+const simpleNumericReturnTypes = new Set([
+  "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
+  "float", "double", "decimal", "nint", "nuint",
+  "System.SByte", "System.Byte", "System.Int16", "System.UInt16",
+  "System.Int32", "System.UInt32", "System.Int64", "System.UInt64",
+  "System.Single", "System.Double", "System.Decimal", "System.IntPtr", "System.UIntPtr",
+]);
+
+const simpleReturnType = computed(() => decompiled.value?.returnType ?? "");
+const simpleIsVoid = computed(
+  () => simpleReturnType.value === "void" || simpleReturnType.value === "System.Void",
+);
+const simpleIsBool = computed(
+  () => simpleReturnType.value === "bool" || simpleReturnType.value === "System.Boolean",
+);
+const simpleIsNumeric = computed(() => simpleNumericReturnTypes.has(simpleReturnType.value));
+const simpleIsString = computed(
+  () => simpleReturnType.value === "string" || simpleReturnType.value === "System.String",
+);
+const simpleIsFloating = computed(
+  () => ["float", "double", "decimal", "System.Single", "System.Double", "System.Decimal"].includes(simpleReturnType.value),
+);
+
+const simpleModHeader = computed(() => {
+  const template = decompiled.value?.editTemplate ?? "";
+  const lines = template.replace(/\r\n/g, "\n").split("\n");
+  const openIndex = lines.findIndex((line) => line.trim() === "{");
+  if (openIndex <= 0) return "";
+  return lines.slice(0, openIndex).join("\n").trim();
+});
+
+const simpleModEditable = computed(
+  () =>
+    decompiled.value !== null &&
+    !decompiled.value.isGeneric &&
+    !decompiled.value.isAbstract &&
+    !decompiled.value.isConstructor &&
+    simpleModHeader.value.length > 0,
+);
+
+const simpleModCustomInvalid = computed(() => {
+  const raw = simpleModValue.value.trim();
+  if (!raw) return true;
+  return simpleIsFloating.value
+    ? !/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(raw)
+    : !/^[-+]?\d+$/.test(raw);
+});
+
+const activeNativeFilePatches = computed(() => {
+  const path = nativeInfo.value?.path;
+  if (!path) return [];
+  return nativePatches.value.filter((patch) => patch.active && patch.filePath === path);
+});
+
+const nativeSelectedSize = computed(() => nativeSelectedFunction.value?.size ?? 0);
+
+const nativeModCustomInvalid = computed(() => {
+  const raw = nativeModValue.value.trim();
+  if (!/^-?\d+$/.test(raw)) return true;
+  const value = Number(raw);
+  return !Number.isFinite(value) || value < -2147483648 || value > 4294967295;
+});
 
 const gameMatchingProcesses = computed(() => {
   const query = gameProcessFilter.value.trim().toLowerCase();
@@ -366,6 +443,10 @@ function resetNativeView(): void {
   nativeStringTotal.value = 0;
   nativeStringFilter.value = "";
   nativeStringsError.value = "";
+  nativeModValue.value = "";
+  nativeModNotice.value = "";
+  nativeModError.value = "";
+  nativeModBusy.value = null;
 }
 
 async function openNativeBinary(pathOverride?: string): Promise<boolean> {
@@ -446,6 +527,9 @@ async function selectNativeFunction(fn: NativeFunctionSummaryJson): Promise<void
   if (!nativeId.value) return;
   nativeFunctionBusy.value = true;
   nativeFunctionError.value = "";
+  nativeModNotice.value = "";
+  nativeModError.value = "";
+  nativeModValue.value = "";
   try {
     nativeSelectedFunction.value = await call<NativeFunctionDetailResponse>(
       "native.function",
@@ -491,6 +575,10 @@ function resetMethodAux(): void {
   linkPanelOpen.value = false;
   linkError.value = "";
   linkNotice.value = "";
+  simpleModValue.value = "";
+  simpleModBusy.value = null;
+  simpleModNotice.value = "";
+  simpleModError.value = "";
 }
 
 function resetAssemblyView(): void {
@@ -617,6 +705,13 @@ async function runSearch(): Promise<void> {
   } finally {
     searchBusy.value = false;
   }
+}
+
+const quickSearchTerms = ["gold", "money", "health", "damage", "ammo", "speed", "IsAlive", "CanBuy"];
+
+function searchPreset(term: string): void {
+  searchQuery.value = term;
+  void runSearch();
 }
 
 async function selectType(typeToken: string): Promise<void> {
@@ -765,6 +860,155 @@ async function applyPatch(): Promise<void> {
     patchError.value = errorMessage(error);
   } finally {
     applyBusy.value = false;
+  }
+}
+
+type SimpleManagedModKind =
+  | "true"
+  | "false"
+  | "zero"
+  | "one"
+  | "empty"
+  | "empty_text"
+  | "default"
+  | "custom";
+
+async function applySimpleMod(kind: SimpleManagedModKind): Promise<void> {
+  if (!decompiled.value || !assemblyId.value) return;
+  const header = simpleModHeader.value;
+  if (!header) {
+    simpleModError.value = "Could not read this method declaration for the simple mod recipes.";
+    return;
+  }
+  const custom = simpleModValue.value.trim();
+  if (kind === "custom" && simpleModCustomInvalid.value) {
+    simpleModError.value = simpleIsFloating.value
+      ? "Enter a decimal number (for example 1.5)."
+      : "Enter a whole number (for example 99).";
+    return;
+  }
+
+  let body: string[];
+  let description: string;
+  switch (kind) {
+    case "true":
+      body = ["return true;"];
+      description = "always return true";
+      break;
+    case "false":
+      body = ["return false;"];
+      description = "always return false";
+      break;
+    case "zero":
+      body = ["return 0;"];
+      description = "return 0";
+      break;
+    case "one":
+      body = ["return 1;"];
+      description = "return 1";
+      break;
+    case "empty":
+      body = ["// Simple mod: do nothing"];
+      description = "do nothing";
+      break;
+    case "empty_text":
+      body = ['return "";'];
+      description = "return empty text";
+      break;
+    case "default":
+      body = ["return default;"];
+      description = "return the default/empty value";
+      break;
+    case "custom":
+      body = [`return ${custom};`];
+      description = `return ${custom}`;
+      break;
+  }
+
+  simpleModNotice.value = "";
+  simpleModError.value = "";
+  simpleModBusy.value = kind;
+  editSource.value = `${header}\n{\n    ${body.join("\n    ")}\n}`;
+  editNote.value = `Simple mod: ${description}`;
+  editOpen.value = true;
+  preview.value = null;
+  patchError.value = "";
+  patchNotice.value = "";
+  try {
+    await applyPatch();
+    if (patchError.value) simpleModError.value = patchError.value;
+    else if (patchNotice.value) simpleModNotice.value = patchNotice.value;
+  } finally {
+    simpleModBusy.value = null;
+  }
+}
+
+type SimpleNativeModKind = "true" | "false" | "custom" | "ret";
+
+async function applySimpleNativeMod(kind: SimpleNativeModKind): Promise<void> {
+  if (!nativeSelectedFunction.value || !nativeInfo.value) {
+    nativeModError.value = "Open a native binary and select a function first.";
+    return;
+  }
+  const fn = nativeSelectedFunction.value;
+  let source: string;
+  let description: string;
+  let requiredBytes: number;
+  switch (kind) {
+    case "true":
+      source = "mov eax, 1\nret";
+      description = "always return true (1)";
+      requiredBytes = 6;
+      break;
+    case "false":
+      source = "xor eax, eax\nret";
+      description = "always return false / 0";
+      requiredBytes = 3;
+      break;
+    case "ret":
+      source = "ret";
+      description = "do nothing and return immediately";
+      requiredBytes = 1;
+      break;
+    case "custom": {
+      const raw = nativeModValue.value.trim();
+      if (nativeModCustomInvalid.value) {
+        nativeModError.value = "Enter a whole number between -2147483648 and 4294967295 (for example 99).";
+        return;
+      }
+      source = `mov eax, ${Number(raw)}\nret`;
+      description = `always return ${raw}`;
+      requiredBytes = 6;
+      break;
+    }
+  }
+
+  if (fn.size < requiredBytes) {
+    nativeModError.value =
+      `This function is only ${fn.size} byte${fn.size === 1 ? "" : "s"} long; this recipe needs ${requiredBytes} bytes. ` +
+      'Try "Do nothing (return immediately)", which only needs 1 byte.';
+    return;
+  }
+
+  nativeModNotice.value = "";
+  nativeModError.value = "";
+  nativeModBusy.value = kind;
+  try {
+    const applied = await call<NativePatchRecord>("native.patch.elf.apply", {
+      path: nativeInfo.value.path,
+      address: fn.address,
+      source,
+      assembler: true,
+      note: `Simple mod: ${description}`,
+    });
+    await loadNativePatches();
+    nativeModNotice.value =
+      `Applied mod "${description}" at ${fn.address} in ${nativeInfo.value.fileName} (${applied.id}). ` +
+      'A backup was saved automatically — restart the game to load it, and use "Applied mods for this file" above to revert.';
+  } catch (error) {
+    nativeModError.value = errorMessage(error);
+  } finally {
+    nativeModBusy.value = null;
   }
 }
 
@@ -1596,6 +1840,24 @@ onBeforeUnmount(() => {
             Clear search
           </button>
         </div>
+        <div class="quick-search-row">
+          <span class="muted">Try common game method names:</span>
+          <button
+            v-for="term in quickSearchTerms"
+            :key="term"
+            class="small ghost"
+            :disabled="busy"
+            @click="searchPreset(term)"
+          >
+            {{ term }}
+          </button>
+        </div>
+        <p class="muted hint">
+          For Unity C# (Mono) games, search for a method such as <code>GetGold</code>,
+          <code>IsAlive</code> or <code>TakeDamage</code>, open it, then use the
+          <strong>Simple mod</strong> recipes. For Unity IL2CPP games (for example
+          Megabonk), use the Memory scanner's <strong>Lock value</strong> instead.
+        </p>
         <p v-if="searchError" class="error">{{ searchError }}</p>
         <p v-if="searchResult" class="muted search-summary">
           {{ searchResult.types.length }} type match{{ searchResult.types.length === 1 ? "" : "es" }}
@@ -1732,6 +1994,43 @@ onBeforeUnmount(() => {
     </article>
 
     <div v-if="nativeId && nativeInfo" class="workbench native-workbench">
+      <article v-if="activeNativeFilePatches.length" class="card applied-mods-card">
+        <div class="card-head">
+          <h3>Applied mods for this file ({{ activeNativeFilePatches.length }})</h3>
+          <button class="ghost small" :disabled="busy" @click="loadNativePatches">
+            Refresh
+          </button>
+        </div>
+        <p class="muted hint">
+          Every mod keeps a backup of the original file. Revert verifies that
+          the file still matches the patch before restoring it; restart the game
+          after reverting or applying. Revert newer mods first.
+        </p>
+        <ul class="patch-list applied-mod-list">
+          <li v-for="patch in activeNativeFilePatches" :key="patch.id">
+            <div class="patch-main">
+              <div>
+                <span class="chip chip-warn">active</span>
+                <span class="mono patch-signature">{{ patch.address }}</span>
+              </div>
+              <div class="muted patch-meta">
+                {{ patch.note || "Native patch" }} · {{ patch.id }} · {{ patch.appliedAtUtc }}
+              </div>
+              <div class="muted mono patch-backup">
+                {{ patch.originalBytesHex }} → {{ patch.patchedBytesHex }}
+              </div>
+            </div>
+            <button
+              class="small ghost danger"
+              :disabled="busy"
+              @click="revertNativePatch(patch)"
+            >
+              {{ patchRevertBusy === patch.id ? "Reverting…" : "Revert mod" }}
+            </button>
+          </li>
+        </ul>
+      </article>
+
       <article class="card browser-card">
         <div class="card-head">
           <h3>Native functions</h3>
@@ -1807,6 +2106,63 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="nativeDetailNotice" class="ok notice">{{ nativeDetailNotice }}</p>
           <p v-if="nativeDetailError" class="error">{{ nativeDetailError }}</p>
+          <div class="pane simple-mod-pane">
+            <h4>Make a simple mod for this function</h4>
+            <p class="muted hint">
+              No assembly needed: choose what this function should do and
+              GameBench patches <code>{{ nativeInfo?.fileName }}</code> on disk
+              with an automatic backup. Restart the game to load the change, and
+              revert it any time from <strong>Applied mods for this file</strong>.
+              Best for checks/whole-number functions; floating-point or complex
+              return values may not behave as expected.
+            </p>
+            <div class="simple-mod-buttons">
+              <button
+                class="small primary"
+                :disabled="busy || nativeSelectedSize < 6 || nativeModBusy !== null"
+                @click="applySimpleNativeMod('true')"
+              >
+                {{ nativeModBusy === "true" ? "Applying…" : "Always return true (1)" }}
+              </button>
+              <button
+                class="small ghost"
+                :disabled="busy || nativeSelectedSize < 3 || nativeModBusy !== null"
+                @click="applySimpleNativeMod('false')"
+              >
+                {{ nativeModBusy === "false" ? "Applying…" : "Always return false / 0" }}
+              </button>
+              <button
+                class="small ghost"
+                :disabled="busy || nativeSelectedSize < 1 || nativeModBusy !== null"
+                @click="applySimpleNativeMod('ret')"
+              >
+                {{ nativeModBusy === "ret" ? "Applying…" : "Do nothing (return immediately)" }}
+              </button>
+            </div>
+            <div class="simple-mod-custom">
+              <input
+                v-model="nativeModValue"
+                type="text"
+                placeholder="Return a whole number, e.g. 99"
+                :disabled="busy || nativeModBusy !== null"
+                spellcheck="false"
+                @keyup.enter="applySimpleNativeMod('custom')"
+              />
+              <button
+                class="small ghost"
+                :disabled="busy || nativeSelectedSize < 6 || nativeModCustomInvalid || nativeModBusy !== null"
+                @click="applySimpleNativeMod('custom')"
+              >
+                {{ nativeModBusy === "custom" ? "Applying…" : "Return this number" }}
+              </button>
+            </div>
+            <p v-if="nativeSelectedSize < 6" class="muted hint">
+              This function is {{ nativeSelectedSize }} byte{{ nativeSelectedSize === 1 ? "" : "s" }} long;
+              the value recipes need 6 bytes, but “Do nothing” needs only 1 byte.
+            </p>
+            <p v-if="nativeModNotice" class="ok notice">{{ nativeModNotice }}</p>
+            <p v-if="nativeModError" class="error">{{ nativeModError }}</p>
+          </div>
           <div class="pane">
             <h4>Pseudo-C (best effort)</h4>
             <pre class="code-block">{{ nativeSelectedFunction.pseudoC }}</pre>
@@ -2360,6 +2716,102 @@ onBeforeUnmount(() => {
                 {{ xrefsBusy ? "Finding callers…" : "Find callers" }}
               </button>
             </div>
+          </div>
+
+          <div class="pane simple-mod-pane">
+            <h4>Make a simple mod (no code needed)</h4>
+            <p class="muted hint">
+              Pick what this method should do. GameBench writes the C# for you,
+              compiles it, saves a backup, and patches only this method in the
+              DLL. Restart the game to see the change. Works for Unity C# (Mono)
+              games; for value mods in IL2CPP games such as Megabonk, use the
+              Memory scanner's <strong>Lock value</strong> instead.
+            </p>
+            <p v-if="!simpleModEditable" class="muted">
+              One-click recipes are not available for constructors, generic or
+              abstract methods. You can still use Edit &amp; compile below.
+            </p>
+            <template v-else>
+              <div class="simple-mod-buttons">
+                <template v-if="simpleIsBool">
+                  <button
+                    class="small primary"
+                    :disabled="busy"
+                    @click="applySimpleMod('true')"
+                  >
+                    {{ simpleModBusy === "true" ? "Applying…" : "Always return true" }}
+                  </button>
+                  <button
+                    class="small ghost"
+                    :disabled="busy"
+                    @click="applySimpleMod('false')"
+                  >
+                    {{ simpleModBusy === "false" ? "Applying…" : "Always return false" }}
+                  </button>
+                </template>
+                <template v-if="simpleIsVoid">
+                  <button
+                    class="small primary"
+                    :disabled="busy"
+                    @click="applySimpleMod('empty')"
+                  >
+                    {{ simpleModBusy === "empty" ? "Applying…" : "Do nothing (empty method)" }}
+                  </button>
+                </template>
+                <template v-if="simpleIsNumeric">
+                  <button
+                    class="small primary"
+                    :disabled="busy"
+                    @click="applySimpleMod('zero')"
+                  >
+                    {{ simpleModBusy === "zero" ? "Applying…" : "Return 0" }}
+                  </button>
+                  <button
+                    class="small ghost"
+                    :disabled="busy"
+                    @click="applySimpleMod('one')"
+                  >
+                    {{ simpleModBusy === "one" ? "Applying…" : "Return 1" }}
+                  </button>
+                </template>
+                <template v-if="simpleIsString">
+                  <button
+                    class="small primary"
+                    :disabled="busy"
+                    @click="applySimpleMod('empty_text')"
+                  >
+                    {{ simpleModBusy === "empty_text" ? "Applying…" : "Return empty text" }}
+                  </button>
+                </template>
+                <button
+                  v-if="!simpleIsVoid && !simpleIsBool && !simpleIsNumeric && !simpleIsString"
+                  class="small primary"
+                  :disabled="busy"
+                  @click="applySimpleMod('default')"
+                >
+                  {{ simpleModBusy === "default" ? "Applying…" : "Return default / empty value" }}
+                </button>
+              </div>
+              <div v-if="simpleIsNumeric" class="simple-mod-custom">
+                <input
+                  v-model="simpleModValue"
+                  type="text"
+                  :placeholder="simpleIsFloating ? 'Return a decimal number, e.g. 1.5' : 'Return a whole number, e.g. 99'"
+                  :disabled="busy"
+                  spellcheck="false"
+                  @keyup.enter="applySimpleMod('custom')"
+                />
+                <button
+                  class="small ghost"
+                  :disabled="busy || simpleModCustomInvalid"
+                  @click="applySimpleMod('custom')"
+                >
+                  {{ simpleModBusy === "custom" ? "Applying…" : "Return this value" }}
+                </button>
+              </div>
+            </template>
+            <p v-if="simpleModNotice" class="ok notice">{{ simpleModNotice }}</p>
+            <p v-if="simpleModError" class="error">{{ simpleModError }}</p>
           </div>
 
           <div class="pane">
@@ -3079,10 +3531,54 @@ button.small {
   margin: 12px 0 0;
 }
 
+.quick-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
 .workbench {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   gap: 20px;
+}
+
+.applied-mods-card {
+  grid-column: 1 / -1;
+}
+
+.applied-mod-list {
+  margin-top: 12px;
+}
+
+.simple-mod-pane {
+  padding: 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+}
+
+.simple-mod-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.simple-mod-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.simple-mod-custom input {
+  flex: 1 1 220px;
+  max-width: 360px;
 }
 
 .browser-card,

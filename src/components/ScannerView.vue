@@ -20,6 +20,7 @@ import {
   type SnapshotInfo,
   type SnapshotListResponse,
   type SnapshotSaveResponse,
+  type WatchResponse,
 } from "../lib/bridge";
 import { nav } from "../lib/navigation";
 
@@ -91,6 +92,7 @@ const scanPid = ref<number | null>(null);
 const scanValueType = ref<ScannerValueType>("U32");
 const watchNotice = ref("");
 const watchError = ref("");
+const lockBusyAddress = ref<string | null>(null);
 const advancedOpen = ref(false);
 const advancedRefineOpen = ref(false);
 const guidedNewValue = ref("");
@@ -1320,6 +1322,36 @@ async function addWatch(hit: ScannerHit): Promise<void> {
   }
 }
 
+/** One-click mini-mod: watch the address and freeze it at its current value. */
+async function lockHit(hit: ScannerHit): Promise<void> {
+  if (scanPid.value === null) return;
+  watchError.value = "";
+  watchNotice.value = "";
+  lockBusyAddress.value = hit.address;
+  try {
+    const added = await call<WatchResponse>("watch.add", {
+      pid: scanPid.value,
+      address: hit.address,
+      valueType: scanValueType.value,
+      notes: `${scanValueType.value} · locked value ${hit.value}`,
+    });
+    const watchId = added.watch?.id;
+    if (!watchId) throw new Error("Watch item was not created");
+    await call<WatchResponse>("watch.freeze", {
+      id: watchId,
+      enabled: true,
+      value: hit.value,
+    });
+    watchNotice.value =
+      `Lock value mod active: ${hit.address} will stay at ${hit.value} while the game runs ` +
+      '(like infinite gold or health in Megabonk). Open Watchlist to change or unlock it.';
+  } catch (error) {
+    watchError.value = errorMessage(error);
+  } finally {
+    lockBusyAddress.value = null;
+  }
+}
+
 function pointerFromHit(hit: ScannerHit): void {
   pointerTarget.value = hit.address;
   void runPointerScan();
@@ -1573,12 +1605,13 @@ onBeforeUnmount(() => {
 <template>
   <section class="scanner">
     <header class="view-intro">
-      <h2>Find a value in your game</h2>
+      <h2>Make a simple value mod</h2>
       <p class="lede">
-        Pick the running game, type a value you can see in the game (gold,
-        health, ammo, a timer…), then change it in the game and narrow down the
-        result. No value type or memory knowledge needed — GameBench checks the
-        plausible interpretations for you.
+        Works for almost any game — for example, use it in <strong>Megabonk</strong>
+        to lock gold, health, ammo or a timer. Pick the running game, type a value
+        you can see in the game, change it in-game to narrow down the address,
+        then press <strong>Lock value</strong> to keep it fixed or open the
+        Watchlist to set a new amount.
       </p>
     </header>
 
@@ -1594,10 +1627,9 @@ onBeforeUnmount(() => {
           exact fix).
         </li>
         <li>
-          <strong>Type a value you see in the game</strong> — for example
-          <code>100</code>, <code>37%</code>, a name like <code>PlayerName</code>,
-          or hex bytes like <code>48 8B ? 05</code> — and press
-          <strong>Find value</strong>.
+          <strong>Type a value you see in the game</strong> — for example, in
+          Megabonk note your current gold or health and type <code>245</code> or
+          <code>87</code>, then press <strong>Find value</strong>.
         </li>
         <li>
           <strong>Change the value in the game</strong> (spend gold, take damage,
@@ -1606,8 +1638,9 @@ onBeforeUnmount(() => {
           addresses remain; if you know the new value, type it instead.
         </li>
         <li>
-          <strong>Press Watch on the right address</strong> to edit or freeze it
-          in the Watchlist tab.
+          <strong>Press Lock value on the right address</strong> to keep it
+          fixed while the game runs (one-click “infinite” gold/health), or press
+          <strong>Watch</strong> to later type a new amount in the Watchlist.
         </li>
       </ol>
     </article>
@@ -2133,6 +2166,15 @@ onBeforeUnmount(() => {
                 </td>
                 <td class="mono">{{ hit.value }}</td>
                 <td class="row-actions">
+                  <button
+                    v-if="isNumericSession"
+                    class="small primary"
+                    :disabled="busy || scanPid === null || lockBusyAddress === hit.address"
+                    title="One-click value mod: watch this address and keep rewriting it at this value while the game runs"
+                    @click="lockHit(hit)"
+                  >
+                    {{ lockBusyAddress === hit.address ? "Locking…" : "Lock value" }}
+                  </button>
                   <button
                     class="small ghost"
                     :disabled="busy || scanPid === null"

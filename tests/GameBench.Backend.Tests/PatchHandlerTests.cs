@@ -43,10 +43,32 @@ public class PatchHandlerTests
             });
             Assert.Equal(playerToken, decompiled["typeToken"]!.GetValue<string>());
             Assert.Equal("GameBench.DecompilerFixture.Player", decompiled["declaringType"]!.GetValue<string>());
+            Assert.Equal("int", decompiled["returnType"]!.GetValue<string>());
+            Assert.False(decompiled["isStatic"]!.GetValue<bool>());
+            Assert.False(decompiled["isConstructor"]!.GetValue<bool>());
             string template = decompiled["editTemplate"]!.GetValue<string>();
             Assert.Contains("public int Add(int a, int b)", template);
             Assert.Contains("return", template);
             Assert.Contains("+", template);
+
+            // One-click recipe shape: synthesize a bool method body from its edit header.
+            JsonNode aliveNode = type["methods"]!.AsArray()
+                .First(m => m?["name"]?.GetValue<string>() == "IsAlive")!;
+            JsonObject aliveDecompiled = OkData("decompiler.decompile", new JsonObject
+            {
+                ["assemblyId"] = assemblyId,
+                ["methodToken"] = aliveNode["token"]!.GetValue<string>(),
+            });
+            Assert.Equal("bool", aliveDecompiled["returnType"]!.GetValue<string>());
+            string aliveTemplate = aliveDecompiled["editTemplate"]!.GetValue<string>();
+            string aliveHeader = aliveTemplate[..aliveTemplate.IndexOf('{')].Trim();
+            JsonObject recipePreview = OkData("decompiler.previewCompile", new JsonObject
+            {
+                ["assemblyId"] = assemblyId,
+                ["methodToken"] = aliveNode["token"]!.GetValue<string>(),
+                ["source"] = $"{aliveHeader}\n{{\n    return true;\n}}",
+            });
+            Assert.True(recipePreview["success"]!.GetValue<bool>());
 
             // Preview diagnostics map compiler line numbers back to the user's snippet lines.
             JsonObject badPreview = OkData("decompiler.previewCompile", new JsonObject

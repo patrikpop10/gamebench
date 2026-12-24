@@ -134,6 +134,29 @@ and is still covered by backend handler tests and the standalone `../tauri-cshar
    - Tip: if you don't know the current value, scan for a distinctive related number or use snapshots/diff on a
      narrower candidate set; unknown-initial-value full-memory scans are not implemented yet.
 
+### 4.0 Make a simple mod (no reverse-engineering knowledge) — Megabonk example
+
+The Memory scanner + Watchlist value flow works on any running game process, including IL2CPP games such as
+**Megabonk** (native Linux or the game process under Proton/Wine). No value types, addresses or assembly are
+needed.
+
+Example: lock gold (or health/ammo) in Megabonk:
+
+1. Launch Megabonk, open GameBench, and pick the `[likely game]` process in step 1 (it attaches automatically).
+2. Note the current gold shown in Megabonk (for example `245`). Type `245` into **What value do you see in the
+   game?** and press **Find value**.
+3. Go back to Megabonk and spend or earn some gold. Return to GameBench and press **I changed it — narrow down**.
+   You can also type the new amount shown in the game and press **Use new value**.
+4. Repeat until only a few addresses remain. Use the result filter, **Check live values** (changed rows are
+   highlighted green) and try changing the value again to identify the right address.
+5. On the matching row press **Lock value** — GameBench watches that address and keeps rewriting it at the current
+   value while the game runs (one-click “infinite” gold/health). For a specific amount instead, press **Watch**,
+   open **Watchlist**, type the amount (for example `999999`) and press **Set** (or tick **Lock value** there).
+   Labels in Watchlist let you name entries (e.g. “Megabonk gold”).
+
+The same steps work for health, ammo, timers and other displayed numbers. Live locks are runtime mods: unlocking or
+closing the game stops them, and a save/reload may move addresses (scan again, or use pointer scan/tables).
+
 ### 4.1 Watchlist tab — edit, undo, freeze, saved tables
 
 Click **Watch** on any result row to add that address to the watchlist (numeric scan types only). The confirmation
@@ -506,6 +529,28 @@ yet synthesized, so prefer editing methods that reference fields/other methods e
 backup pointers + hashes (the backup file holds the original bytes); a crash between DLL rename and journal append
 leaves an orphan backup and an unjournaled patched DLL (atomic rename prevents torn files, not that window).
 Malformed/truncated/non-managed files return errors without crashing (fuzz tested).
+
+### 8.2 One-click code recipes (“Make a simple mod”, managed + native)
+
+The code explorer also has no-code recipes for changing behaviour:
+
+- **Managed .NET (Unity C#/Mono) methods:** open the game's managed assembly, search for a method (common
+  suggestions like `gold`, `money`, `health`, `damage`, `ammo`, `speed`, `IsAlive`, `CanBuy` are one-click search
+  chips), click the method, then use **Make a simple mod (no code needed)**. Pick from recipe buttons generated
+  from the method's return type: **Always return true/false**, **Return 0/1/custom value**, **Return empty text**,
+  **Do nothing (empty method)**, or **Return default**. GameBench writes the C# declaration/body, compiles it with
+  Roslyn, saves a backup, and patches only that method; diagnostics appear inline if the method is not editable.
+  Restart the game to load the patched DLL; revert from **Patch history** (newer patches first).
+- **Native ELF functions:** select a recovered function in the Native ELF workbench and use **Make a simple mod for
+  this function**: **Always return true (1)**, **Always return false / 0**, **Return a custom whole number**, or
+  **Do nothing (return immediately)**. GameBench assembles the bytes (`mov eax, …; ret`, `xor eax, eax; ret` or
+  `ret`), patches the file on disk with an automatic backup, and lists it under **Applied mods for this file** so
+  you can revert it in one click. Recipes check the function size so they do not overwrite past a too-small
+  function; best for checks/whole-number return values, not floating-point or complex object returns. Restart the
+  game after applying/reverting.
+- **IL2CPP games such as Megabonk:** use the value mods in §4.0 (Lock value / Watchlist Set) as the no-knowledge
+  path. Native recipes remain available if you open `GameAssembly.so` and pick a function yourself; research the
+  game single-player/offline only and keep the backup until you confirm the game still works.
 
 ## 9. Project status
 

@@ -166,8 +166,8 @@ async function toggleFreeze(watch: WatchItem, event: Event): Promise<void> {
     });
     applyResponse(response);
     notice.value = enabled
-      ? `Freezing ${watch.address} at ${response.watch?.frozenValue ?? response.watch?.value}`
-      : `Unfroze ${watch.address}`;
+      ? `Locked ${watch.address} at ${response.watch?.frozenValue ?? response.watch?.value}`
+      : `Unlocked ${watch.address}`;
   });
 }
 
@@ -319,11 +319,12 @@ onBeforeUnmount(() => {
 <template>
   <section class="watchlist">
     <header class="view-intro">
-      <h2>Watchlist</h2>
+      <h2>Edit or lock values (simple mods)</h2>
       <p class="lede">
-        Values you add with <strong>Watch</strong> in the Memory scanner appear
-        here. Give each address a label, edit its value (with undo), freeze it at
-        a fixed value, or save the whole list as a reusable table.
+        Values you add from the Memory scanner appear here. For example, in
+        <strong>Megabonk</strong>: type a new gold or health amount and press
+        <strong>Set</strong>, or tick <strong>Lock value</strong> to keep it fixed
+        while the game runs. Give each entry a label and undo any edit.
       </p>
     </header>
 
@@ -370,7 +371,7 @@ onBeforeUnmount(() => {
                 <th>Type</th>
                 <th>Current value</th>
                 <th>Edit</th>
-                <th>Freeze</th>
+                <th>Lock value</th>
                 <th></th>
               </tr>
             </thead>
@@ -448,14 +449,17 @@ onBeforeUnmount(() => {
                   </div>
                 </td>
                 <td>
-                  <label class="freeze-toggle">
+                  <label
+                    class="freeze-toggle"
+                    title="Keep rewriting this value continuously while the game runs (freeze)"
+                  >
                     <input
                       type="checkbox"
                       :checked="watch.frozen"
                       :disabled="busy"
                       @change="toggleFreeze(watch, $event)"
                     />
-                    <span>{{ watch.frozen ? "Frozen" : "Freeze" }}</span>
+                    <span>{{ watch.frozen ? "Locked" : "Lock value" }}</span>
                   </label>
                 </td>
                 <td>
