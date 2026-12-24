@@ -21,7 +21,7 @@ note() { echo "gamebench-install: $*"; }
 usage() {
   cat <<'EOF'
 usage: install.sh [options]
-  --version TAG       release tag to install, e.g. v0.1.0 or 0.1.0 (default: latest)
+  --version TAG       release tag to install, e.g. v0.1.1 or 0.1.1 (default: latest)
   --dir DIR           app install dir for gamebench + dotnet/ (default: ~/.local/share/gamebench)
   --bin-dir DIR       where to place the gamebench symlink (default: ~/.local/bin)
   --no-path           don't add --bin-dir to PATH in your shell rc
@@ -36,7 +36,7 @@ env: GAMEBENCH_REPO, GAMEBENCH_VERSION, GAMEBENCH_INSTALL_DIR, GAMEBENCH_BIN_DIR
 examples:
   curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
   wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
-  curl -fsSL .../install.sh | bash -s -- --version v0.1.0 --no-path
+  curl -fsSL .../install.sh | bash -s -- --version v0.1.1 --no-path
 EOF
 }
 
@@ -121,9 +121,11 @@ if [ -n "$RELEASE_URL" ] && [ -z "$VERSION" ]; then
   die "--release-url requires --version"
 fi
 if [ -z "$VERSION" ]; then
-  JSON=$(fetch_stdout "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null) \
+  # Use the public releases Atom feed (no API rate limit and no auth required), identical
+  # for curl and wget downloads; first entry's /releases/tag/<tag> link is the latest.
+  FEED=$(fetch_stdout "https://github.com/$REPO/releases.atom" 2>/dev/null) \
     || die "could not query latest release for $REPO (pass --version or check network)"
-  VERSION=$(printf '%s' "$JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+  VERSION=$(printf '%s' "$FEED" | sed -n 's/.*releases\/tag\/\([^"]*\).*/\1/p' | head -n1)
   [ -n "$VERSION" ] || die "could not resolve latest release tag for $REPO — pass --version"
 fi
 VERSION="${VERSION#v}"
