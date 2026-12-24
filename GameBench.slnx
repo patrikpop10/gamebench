@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/src-dotnet/">
+    <Project Path="src-dotnet/GameBench.Backend/GameBench.Backend.csproj" />
+  </Folder>
+</Solution>
