@@ -25,6 +25,7 @@ internal sealed class ScannerService
             {
                 ["pid"] = process.Pid,
                 ["name"] = process.Name,
+                ["cmdline"] = process.Cmdline,
             });
         }
 
@@ -34,6 +35,30 @@ internal sealed class ScannerService
     public JsonObject DescribeProcess(int pid)
     {
         ProcessSession session = ProcessSession.Open(pid);
+
+        // Probe memory access early so permission problems (yama ptrace_scope=1 blocks
+        // non-child processes) surface at Attach with an actionable explanation.
+        bool canReadMemory = false;
+        Span<byte> probe = stackalloc byte[1];
+        int probed = 0;
+        foreach (MemoryRegion region in session.ReadableRegions)
+        {
+            if (region.Size <= 0)
+                continue;
+
+            if (session.TryReadMemory(region.Start, probe, out int read, out int error) && read > 0)
+            {
+                canReadMemory = true;
+                break;
+            }
+
+            if (error is 1 or 13 or 3)
+                throw new BridgeException(ProcessSession.DescribeMemoryAccessError(pid, error));
+
+            if (++probed >= 16)
+                break;
+        }
+
         ProcessSummary summary = session.Summary;
         return new JsonObject
         {
@@ -44,6 +69,7 @@ internal sealed class ScannerService
             ["writableRegions"] = summary.WritableRegions,
             ["executableRegions"] = summary.ExecutableRegions,
             ["readableBytes"] = summary.ReadableBytes,
+            ["canReadMemory"] = canReadMemory,
         };
     }
 

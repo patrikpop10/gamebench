@@ -5,7 +5,7 @@ using Anvil.Interop;
 
 namespace GameBench.Engine;
 
-public sealed record ProcessInfo(int Pid, string Name);
+public sealed record ProcessInfo(int Pid, string Name, string Cmdline);
 
 public sealed record MemoryRegion(long Start, long End, string Permissions, long Offset, string Path)
 {
@@ -84,7 +84,8 @@ public sealed class ProcessSession
             try
             {
                 string name = ReadProcessName(pid);
-                processes.Add(new ProcessInfo(pid, name));
+                string cmdline = ReadCommandLine(pid);
+                processes.Add(new ProcessInfo(pid, name, cmdline));
             }
             catch (IOException)
             {
@@ -151,6 +152,39 @@ public sealed class ProcessSession
         return string.IsNullOrWhiteSpace(name) ? $"pid {pid}" : name;
     }
 
+    private static string ReadCommandLine(int pid)
+    {
+        string path = $"/proc/{pid}/cmdline";
+        byte[] bytes = File.ReadAllBytes(path);
+        if (bytes.Length == 0)
+            return "";
+
+        string text = System.Text.Encoding.UTF8.GetString(bytes).Replace('\0', ' ').Trim();
+        if (text.Length > 400)
+            text = text[..397] + "...";
+        return text;
+    }
+
+    /// <summary>Human-readable explanation for a failed process memory read (errno from libc).</summary>
+    public static string DescribeMemoryAccessError(int pid, int errno)
+    {
+        // EPERM=1, EACCES=13: Linux yama ptrace_scope=1 blocks attaching to non-child processes.
+        if (errno is 1 or 13)
+        {
+            return $"Could not read memory of process {pid}: permission denied (errno {errno}). " +
+                   "Linux yama ptrace_scope=1 only allows reading child processes. " +
+                   "Allow same-user attach with: sudo sysctl kernel.yama.ptrace_scope=0 " +
+                   "(restore with =1 afterwards), or grant CAP_SYS_PTRACE: " +
+                   "sudo setcap cap_sys_ptrace+ep $(command -v gamebench).";
+        }
+
+        if (errno == 3)
+            return $"Process {pid} no longer exists (it may have exited).";
+
+        return $"Could not read any readable memory from process {pid} (errno {errno}). " +
+               "Check permissions (same user, kernel.yama.ptrace_scope, or CAP_SYS_PTRACE).";
+    }
+
     private static List<MemoryRegion> ReadRegions(string mapsPath)
     {
         var regions = new List<MemoryRegion>(64);
@@ -203,9 +237,14 @@ public sealed class ProcessSession
     }
 
     /// <summary>Reads up to destination.Length bytes; returns false if nothing could be read.</summary>
-    public bool TryReadMemory(long address, Span<byte> destination, out int bytesRead)
+    public bool TryReadMemory(long address, Span<byte> destination, out int bytesRead) =>
+        TryReadMemory(address, destination, out bytesRead, out _);
+
+    /// <summary>Like the 3-arg overload; <paramref name="error"/> receives errno on failure.</summary>
+    public bool TryReadMemory(long address, Span<byte> destination, out int bytesRead, out int error)
     {
         bytesRead = 0;
+        error = 0;
         if (address <= 0 || destination.IsEmpty)
             return destination.IsEmpty;
 
@@ -232,6 +271,7 @@ public sealed class ProcessSession
                     nint read = api.ProcessVmReadv(Pid, &local, 1, &remote, 1);
                     if (read < 0)
                     {
+                        error = api.Errno;
                         bytesRead = total;
                         return total > 0;
                     }

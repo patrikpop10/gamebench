@@ -37,6 +37,7 @@ export interface TickEvent {
 export interface ScannerProcess {
   pid: number;
   name: string;
+  cmdline: string;
 }
 
 export interface ScannerProcessSummary {
@@ -47,6 +48,7 @@ export interface ScannerProcessSummary {
   writableRegions: number;
   executableRegions: number;
   readableBytes: number;
+  canReadMemory?: boolean;
 }
 
 export type ScannerValueType =

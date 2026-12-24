@@ -27,7 +27,18 @@ public class ScanEngineTests
         using var fixture = new FixtureProcess();
         IReadOnlyList<ProcessInfo> processes = ProcessSession.ListProcesses();
 
-        Assert.Contains(processes, p => p.Pid == fixture.Pid);
+        ProcessInfo? fixtureProcess = null;
+        foreach (ProcessInfo process in processes)
+        {
+            if (process.Pid == fixture.Pid)
+            {
+                fixtureProcess = process;
+                break;
+            }
+        }
+
+        Assert.NotNull(fixtureProcess);
+        Assert.Contains("GameBench.ScanFixture", fixtureProcess!.Cmdline);
         ProcessSession session = ProcessSession.Open(fixture.Pid);
         Assert.Equal(fixture.Pid, session.Pid);
         Assert.NotEmpty(session.Name);
@@ -275,6 +286,18 @@ public class ScanEngineTests
         GC.Collect();
 
         Assert.Equal(before, NativeBlock.LiveBlocks);
+    }
+
+    [Fact]
+    public void DescribeMemoryAccessError_ExplainsPtracePermission()
+    {
+        string message = ProcessSession.DescribeMemoryAccessError(4242, 1);
+
+        Assert.Contains("permission denied", message);
+        Assert.Contains("4242", message);
+        Assert.Contains("ptrace_scope", message);
+        Assert.Contains("CAP_SYS_PTRACE", message);
+        Assert.Contains("no longer exists", ProcessSession.DescribeMemoryAccessError(4242, 3));
     }
 
     [Fact]

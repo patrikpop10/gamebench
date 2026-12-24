@@ -39,13 +39,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.1.2`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.1.3`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.1.2 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.1.3 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -59,6 +59,23 @@ WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch/Manjaro, `libwebkit2gtk-4.1-0` on Debian
 needed to build), and the .NET 11 runtime (`Microsoft.NETCore.App 11.x` — the C# backend is hosted through
 `hostfxr`). No .NET SDK, compiler, Node, or Rust is needed to run the release. `gamebench --version` /
 `gamebench --help` work without opening the GUI.
+
+### Linux permission for scanning separately-launched games
+
+Linux `kernel.yama.ptrace_scope` defaults to `1` on many distros (including Manjaro): a process may only read
+its own children. GameBench is a separate process from your game, so `Attach`/`Scan` will report permission
+denied until you allow same-user attach:
+
+```bash
+# temporary (reset with =1 when done):
+sudo sysctl kernel.yama.ptrace_scope=0
+# or grant the capability to the installed binary (re-apply after reinstall/update):
+sudo setcap cap_sys_ptrace+ep ~/.local/share/gamebench/gamebench
+```
+
+The scanner UI explains this on attach/scan failures and the installer prints a note when ptrace_scope is not 0.
+For Proton/Wine/Flatpak games, the process list shows the **command line** (filter matches it) and auto-refreshes
+every 5 seconds — press **Refresh list** if you just launched the game.
 
 ## Run from source
 

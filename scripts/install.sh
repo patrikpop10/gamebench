@@ -21,7 +21,7 @@ note() { echo "gamebench-install: $*"; }
 usage() {
   cat <<'EOF'
 usage: install.sh [options]
-  --version TAG       release tag to install, e.g. v0.1.2 or 0.1.2 (default: latest)
+  --version TAG       release tag to install, e.g. v0.1.3 or 0.1.3 (default: latest)
   --dir DIR           app install dir for gamebench + dotnet/ (default: ~/.local/share/gamebench)
   --bin-dir DIR       where to place the gamebench symlink (default: ~/.local/bin)
   --no-path           don't add --bin-dir to PATH in your shell rc
@@ -36,7 +36,7 @@ env: GAMEBENCH_REPO, GAMEBENCH_VERSION, GAMEBENCH_INSTALL_DIR, GAMEBENCH_BIN_DIR
 examples:
   curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
   wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
-  curl -fsSL .../install.sh | bash -s -- --version v0.1.2 --no-path
+  curl -fsSL .../install.sh | bash -s -- --version v0.1.3 --no-path
 EOF
 }
 
@@ -203,3 +203,9 @@ case "$VER_OUT" in
 esac
 
 note "installed gamebench $VERSION ($RID) -> $BIN_DIR/gamebench (files in $INSTALL_DIR)"
+if [ -r /proc/sys/kernel/yama/ptrace_scope ]; then
+  PTRACE_SCOPE=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || true)
+  if [ -n "$PTRACE_SCOPE" ] && [ "$PTRACE_SCOPE" != "0" ]; then
+    note "note: kernel.yama.ptrace_scope=$PTRACE_SCOPE — scanning non-child game processes needs: sudo sysctl kernel.yama.ptrace_scope=0 (or grant CAP_SYS_PTRACE)."
+  fi
+fi

@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.1.2` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.1.3` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -215,6 +215,16 @@ the folder next to the executable first, then the bundled resource directory, th
 - **Blank/white window on Hyprland/NVIDIA** — `src-tauri/src/main.rs` already sets the same WebKitGTK/NVIDIA
   environment workarounds as `docu-atlas`; if it still happens, check the terminal output for WebKit errors.
 - **Need stack traces on bridge errors** — run with `TAURI_CSHARP_BRIDGE_DEBUG=1`.
+- **`Could not read any memory from process … (errno=14)` / empty scan on a process that has readable regions** —
+  usually Linux permission: `kernel.yama.ptrace_scope=1` only allows reading child processes. Same-user attach:
+  `sudo sysctl kernel.yama.ptrace_scope=0` (restore with `=1`) or
+  `sudo setcap cap_sys_ptrace+ep ~/.local/share/gamebench/gamebench` (re-apply after reinstall/update).
+  `Attach` probes memory access up front and returns the actionable permission message (errno 1/13); refine
+  does the same if hits become unreadable.
+- **Game is running but not in the process list** — the list refreshes every 5 seconds while the tab is visible,
+  or press `Refresh list`. Process `comm` names are truncated to 15 chars; the list/display also includes
+  `/proc/<pid>/cmdline`, and the filter matches command-line paths (useful for Proton/Wine/Flatpak games).
+- **`Process … no longer exists`** — the game exited (or crashed) after attach; relaunch it and attach again.
 - **`Could not read any memory from process …`** — `process_vm_readv` was denied for all regions. Use the same
   user as the target, check `ptrace_scope`/`CAP_SYS_PTRACE`, and note that protected/anti-cheat processes will
   refuse. The fixture tests spawn their target as a child, which works under scope `1`.
@@ -231,6 +241,10 @@ the folder next to the executable first, then the bundled resource directory, th
   Anvil `DynamicLibrary`), `ScanEngine` (`Anvil.Simd.SimdSpan` pattern search, `MpMcRing` job workers,
   `NativePool` buffers, typed/string/byte-pattern scans, refine predicates, cancel/progress), scanner handlers +
   `ScannerView.vue`, controlled fixture and 13 tests across engine/backend suites.
+- **M1.1 release fixes (0.1.3 → 0.1.3):** Tauri `custom-protocol` feature so the release binary embeds the
+  frontend (fixes `Could not connect to localhost: Connection refused`); process list now includes
+  `/proc/<pid>/cmdline` and auto-refreshes every 5s; early attach memory-access probe + actionable
+  yama `ptrace_scope` / `CAP_SYS_PTRACE` errors; installer prints ptrace_scope note.
 - **Release pipeline: done (workflow)** — `.github/workflows/release.yml` on `v*` tags runs tests, builds the
   Tauri release binary + C# backend, packages `gamebench-<version>-linux-x64.tar.gz` + `checksums.txt`,
   publishes the GitHub Release, and verifies `scripts/install.sh` through raw curl/wget one-liners

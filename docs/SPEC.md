@@ -330,6 +330,11 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 
 - Scanner UI is read-only; `ProcessSession.WriteMemory` exists in the engine but no edit/freeze UI or undo
   journal yet.
+- With default Linux `kernel.yama.ptrace_scope=1`, `Attach`/`Scan` on a separately-launched game returns a
+  permission error with fix instructions (`sudo sysctl kernel.yama.ptrace_scope=0` or `CAP_SYS_PTRACE`);
+  child-process fixtures/tests are unaffected. A future launcher/helper could avoid requiring the sysctl.
+- Process list includes comm + cmdline and refreshes every 5s; there is no special Proton/Wine parent-child
+  labeling yet (search the command line path).
 - No snapshot files (`GBS1`), saved tables, pointer scan, or watch/freeze loop yet (M2 in §7).
 - All readable regions are scanned by default; `regionFilter` exists in the engine constructor but is not yet
   surfaced in the UI/JSON API.

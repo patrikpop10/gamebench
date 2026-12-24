@@ -23,11 +23,17 @@ public class ScannerHandlerTests
         JsonObject processes = OkData("scanner.processes");
         JsonArray processArray = processes["processes"]!.AsArray();
         Assert.Contains(processArray, node => node?["pid"]?.GetValue<int>() == fixture.Pid);
+        Assert.Contains(
+            processArray,
+            node =>
+                node?["pid"]?.GetValue<int>() == fixture.Pid &&
+                node?["cmdline"]?.GetValue<string>().Contains("GameBench.ScanFixture", StringComparison.Ordinal) == true);
 
         JsonObject attached = OkData("scanner.attach", new JsonObject { ["pid"] = fixture.Pid });
         Assert.Equal(fixture.Pid, attached["pid"]!.GetValue<int>());
         Assert.True(attached["readableRegions"]!.GetValue<int>() > 0);
         Assert.True(attached["readableBytes"]!.GetValue<long>() > 0);
+        Assert.True(attached["canReadMemory"]!.GetValue<bool>());
 
         long targetAddress = fixture.BaseAddress + U32Offset;
         string targetHex = $"0x{targetAddress:X}";

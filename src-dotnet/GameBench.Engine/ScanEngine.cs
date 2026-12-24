@@ -111,6 +111,8 @@ public sealed class ScanEngine
         List<ScanHit> previous = state.Hits;
         var next = new List<ScanHit>(Math.Min(previous.Count, state.MaxResults));
         byte[] scratch = new byte[width];
+        int readableHits = 0;
+        int firstReadError = 0;
         var progressState = new RefineProgressState { Total = previous.Count };
         bool truncated = false;
 
@@ -132,9 +134,15 @@ public sealed class ScanEngine
                 ScanHit hit = previous[i];
                 Interlocked.Increment(ref progressState.Processed);
 
-                if (!session.TryReadMemory(hit.Address, scratch, out int bytesRead) || bytesRead < width)
+                if (!session.TryReadMemory(hit.Address, scratch, out int bytesRead, out int readError) ||
+                    bytesRead < width)
+                {
+                    if (readError != 0 && firstReadError == 0)
+                        firstReadError = readError;
                     continue;
+                }
 
+                readableHits++;
                 bool matches;
                 ulong currentRaw = 0;
 
@@ -166,6 +174,12 @@ public sealed class ScanEngine
         catch (OperationCanceledException)
         {
             throw;
+        }
+
+        if (previous.Count > 0 && readableHits == 0 && firstReadError is 1 or 13 or 3)
+        {
+            throw new InvalidOperationException(
+                ProcessSession.DescribeMemoryAccessError(session.Pid, firstReadError));
         }
 
         state.Hits = next;
@@ -299,9 +313,12 @@ public sealed class ScanEngine
             throw new OperationCanceledException(cancellationToken);
 
         if (Interlocked.Read(ref ctx.BytesRead) == 0)
+        {
             throw new InvalidOperationException(
-                $"Could not read any memory from process {session.Pid}. " +
-                "Check permissions (same user, kernel.yama.ptrace_scope, or CAP_SYS_PTRACE).");
+                ProcessSession.DescribeMemoryAccessError(
+                    session.Pid,
+                    Volatile.Read(ref ctx.FirstReadError)));
+        }
 
         int capacity = (int)Math.Min(state.MaxResults, Math.Max(1, Volatile.Read(ref ctx.TotalHits)));
         var all = new List<ScanHit>(Math.Min(capacity, 4096));
@@ -378,11 +395,19 @@ public sealed class ScanEngine
 
         using PoolLease lease = pool.Rent((nuint)job.ReadLength);
         Span<byte> buffer = lease.AsSpan();
-        bool read = ctx.Session.TryReadMemory(job.Address, buffer[..job.ReadLength], out int bytesRead);
+        bool read = ctx.Session.TryReadMemory(
+            job.Address,
+            buffer[..job.ReadLength],
+            out int bytesRead,
+            out int readError);
         Interlocked.Add(ref ctx.BytesScanned, job.Length);
 
         if (!read || bytesRead <= 0)
+        {
+            if (readError != 0)
+                Interlocked.CompareExchange(ref ctx.FirstReadError, readError, 0);
             return;
+        }
 
         Interlocked.Add(ref ctx.BytesRead, bytesRead);
 
@@ -448,6 +473,7 @@ public sealed class ScanEngine
         public long WorkTotal;
         public long BytesScanned;
         public long BytesRead;
+        public int FirstReadError;
         public int TotalHits;
         public int Truncated;
         public int ProducerDone;

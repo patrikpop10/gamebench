@@ -63,14 +63,21 @@ const compare = ref<ScannerCompare>("Changed");
 const exactValue = ref("");
 
 let unlistenProgress: (() => void) | null = null;
+let refreshTimer: number | null = null;
 let opCounter = 0;
+
+function shorten(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
 
 const filteredProcesses = computed(() => {
   const query = processFilter.value.trim().toLowerCase();
   if (!query) return processes.value;
   return processes.value.filter(
     (p) =>
-      p.name.toLowerCase().includes(query) || String(p.pid).includes(query),
+      p.name.toLowerCase().includes(query) ||
+      String(p.pid).includes(query) ||
+      p.cmdline.toLowerCase().includes(query),
   );
 });
 
@@ -139,21 +146,25 @@ function formatBytes(bytes: number): string {
 }
 
 function displayProcess(p: ScannerProcess): string {
-  return `${p.name}  ·  pid ${p.pid}`;
+  const base = `${p.name}  ·  pid ${p.pid}`;
+  return p.cmdline ? `${base}  ·  ${shorten(p.cmdline, 90)}` : base;
 }
 
-async function loadProcesses(): Promise<void> {
-  attachError.value = "";
+async function loadProcesses(silent = false): Promise<void> {
+  if (!silent) attachError.value = "";
   try {
     const response = await call<{ processes: ScannerProcess[] }>(
       "scanner.processes",
     );
     processes.value = response.processes;
-    if (selectedPid.value === null || !processes.value.some((p) => p.pid === selectedPid.value)) {
+    if (
+      selectedPid.value === null ||
+      !processes.value.some((p) => p.pid === selectedPid.value)
+    ) {
       selectedPid.value = processes.value[0]?.pid ?? null;
     }
   } catch (error) {
-    attachError.value = errorMessage(error);
+    if (!silent) attachError.value = errorMessage(error);
   }
 }
 
@@ -300,9 +311,18 @@ onMounted(async () => {
   }
 
   await loadProcesses();
+  refreshTimer = window.setInterval(() => {
+    if (!busy.value && document.visibilityState === "visible") {
+      void loadProcesses(true);
+    }
+  }, 5000);
 });
 
 onBeforeUnmount(() => {
+  if (refreshTimer !== null) {
+    window.clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
   unlistenProgress?.();
   unlistenProgress = null;
   if (operationId.value) {
@@ -334,7 +354,7 @@ onBeforeUnmount(() => {
       <article class="card">
         <div class="card-head">
           <h3>1 · Process</h3>
-          <button class="ghost" :disabled="busy" @click="loadProcesses">
+          <button class="ghost" :disabled="busy" @click="loadProcesses()">
             Refresh list
           </button>
         </div>
@@ -354,10 +374,19 @@ onBeforeUnmount(() => {
             v-for="proc in filteredProcesses"
             :key="proc.pid"
             :value="proc.pid"
+            :title="proc.cmdline || proc.name"
           >
             {{ displayProcess(proc) }}
           </option>
         </select>
+
+        <p class="muted hint">
+          Game running but missing? Press Refresh (the list auto-refreshes every
+          5s); filtering also matches command-line paths (Proton/Wine/Flatpak).
+          If scans report permission denied on Linux, run
+          <code>sudo sysctl kernel.yama.ptrace_scope=0</code> (or grant
+          <code>CAP_SYS_PTRACE</code>).
+        </p>
 
         <div class="actions">
           <button
@@ -372,6 +401,10 @@ onBeforeUnmount(() => {
             · {{ formatBytes(attached.readableBytes) }}
           </span>
         </div>
+        <p v-if="attached && attached.canReadMemory === false" class="error">
+          Memory reads appear blocked for this process; scans may fail until
+          permissions are fixed (see hint above).
+        </p>
         <p v-if="attachError" class="error">{{ attachError }}</p>
       </article>
 
@@ -773,6 +806,20 @@ button:disabled {
 .muted {
   color: #62708a;
   font-size: 0.88rem;
+}
+
+.hint {
+  margin: 12px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.hint code {
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.05em 0.3em;
+  border-radius: 4px;
+  background: rgba(79, 110, 247, 0.1);
 }
 
 .table-wrap {
