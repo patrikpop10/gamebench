@@ -87,7 +87,9 @@ jobs:
         run: dotnet build src-dotnet/GameBench.Backend/GameBench.Backend.csproj -c Release
 
       - name: Build Tauri binary (Release)
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --locked
+        # custom-protocol embeds the built frontend; without it Tauri treats the binary as dev
+        # and tries to load devUrl (http://localhost:1420) at runtime.
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
 
       - name: Package release tarball
         shell: bash
