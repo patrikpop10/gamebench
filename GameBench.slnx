@@ -1,5 +1,11 @@
 <Solution>
   <Folder Name="/src-dotnet/">
     <Project Path="src-dotnet/GameBench.Backend/GameBench.Backend.csproj" />
+    <Project Path="src-dotnet/GameBench.Engine/GameBench.Engine.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/GameBench.Backend.Tests/GameBench.Backend.Tests.csproj" />
+    <Project Path="tests/GameBench.Engine.Tests/GameBench.Engine.Tests.csproj" />
+    <Project Path="tests/GameBench.ScanFixture/GameBench.ScanFixture.csproj" />
   </Folder>
 </Solution>

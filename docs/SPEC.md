@@ -1,9 +1,8 @@
 # GameBench — local game workbench (SPEC)
 
-Status: **PARKED — design contract.** The decompiler/memory-scanner engines are not started; this file records
-the agreed direction so work can resume later. The first prerequisite — the Tauri ⇄ C# bridge + Vue shell (M0) —
-is implemented in this repo (`src-tauri/`, `src-dotnet/GameBench.Backend/`) with the reusable bridge in the sibling
-repo [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md).
+Status: **M0 + M1 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0) and the memory scanner core (M1) are
+built; M2 (watch/freeze/snapshots/pointer scan) and the decompiler milestones (M3+) remain planned. Reusable bridge:
+[`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation notes: §10.
 
 Working name: **GameBench** (placeholder; rename before any public release).
 
@@ -242,7 +241,7 @@ All binary formats are little-endian, versioned, with explicit sizes and CRC32 (
 | Milestone | Deliverable | Gate |
 |---|---|---|
 | **M0 — Bridge + Vue shell** ✅ | Tauri 2 + Vue 3 app; in-process C# host via hostfxr; `dotnet_invoke`, C#→Rust events, handler registry; smoke example; Vue demo UI; this SPEC | Headless bridge smoke passes (`app.ping`, `app.echo`, error path, `demo.tick` event); `dotnet build GameBench.slnx`; `npm run build`; `cargo check`; app launches in dev |
-| **M1 — Process session + scan core** | Process picker/attach, maps parser, typed/pattern scans, refine predicates, results table, cancellation/progress; Scanner view in UI | Controlled target-process fixture; SIMD-vs-scalar differential tests; end-to-end invoke from Vue |
+| **M1 — Process session + scan core** ✅ | Process picker/attach, maps parser, typed/pattern scans, refine predicates, results table, cancellation/progress; Scanner view in UI | Controlled target-process fixture; SIMD-vs-scalar differential tests; end-to-end invoke from Vue — **met** with fixture tests (10 engine + 3 backend), hostfxr probe (`scanner.processes/attach/scan/refine/release`), Vue Scanner view build; §10 |
 | **M2 — Watch/freeze/snapshots/pointer scan** | Watchlist, freeze/edit with undo, snapshots + diff, saved tables, pointer-chain scan | Persistence round-trip + kill recovery; permission-failure UX; no GC hot-path leaks |
 | **M3 — Managed decompiler (metadata/IL)** | ECMA-335 reader, IL disassembly, C# decompilation for common patterns, assembly tree/search/xrefs, analysis cache | Corpus of compiled C# methods with normalized expectations; malformed assembly fuzz; viewer UI |
 | **M4 — Managed edit/compile/apply + linking** | In-app edit, Roslyn compile helper + diagnostics, DLL replace/backup/journal, restart/hot-load path; decompiled ↔ live memory links | End-to-end modify a sample C# game/test assembly, load, verify in memory; backup/revert tests |
@@ -284,4 +283,57 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - **Anti-cheat/online games** unsupported; tool should refuse/warn for protected processes where detectable and
   document the single-player/offline boundary.
 - **Name & branding:** `GameBench` is a placeholder.
-- **Unpark criteria:** when ready, first milestone is M1 (memory scanner core) with the bridge already in place.
+- **Next step:** M2 (watch/freeze/edit with undo journal, snapshot files + diff, saved tables, pointer scan);
+  decompiler milestones stay parked behind this contract.
+
+---
+
+## 10. M1 implementation notes (done)
+
+**Shipped**
+
+- `src-dotnet/GameBench.Engine/` (AnvilSharp.Toolkit 0.1.3):
+  - `ProcessSession`: `/proc` process discovery, `/proc/<pid>/maps` parsing (start/end/perms/offset/path),
+    `process_vm_readv`/`process_vm_writev` via `Anvil.Interop.DynamicLibrary` (`libc.so.6`; includes the
+    6-argument flags=0 ABI of glibc 2.44), partial-read handling, `TryReadMemory`/`ReadMemory`/
+    `TryWriteMemory`/`WriteMemory`, `ProcessSummary` counts.
+  - `ScanEngine`: `ParsedQuery` for `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
+    `BytePattern` (hex tokens + `?`/`??`/`*` wildcards); initial scan splits readable regions into 4 MiB
+    chunks with pattern-length overlap, distributes `ChunkJob`s through `Anvil.Collections.MpMcRing`, workers
+    lease buffers from per-worker `Anvil.Memory.NativePool`, pattern search uses `Anvil.Simd.SimdSpan.IndexOf`;
+    progress via timer/Interlocked counters with throttled callbacks; cancellation token checked per chunk/match;
+    result cap (`maxResults`) with `truncated` flag; worker results sorted by address.
+  - Refine: `Exact` re-parses the target value (numeric/string/pattern), `Changed`/`Unchanged`/`Increased`/
+    `Decreased` compare current value against each hit's stored value for numeric types; per-hit reads reuse
+    scratch buffer; optional `regionFilter` for scoped engine scans.
+  - Models: `ScanValueType`, `ScanCompare`, `ScanHit(Address, RawValue)`, `ScanProgress`, `ScanSessionState`
+    with `SyncRoot`, `Hits`, `Truncated`, `MaxResults`.
+- Backend bridge handlers (`ScannerHandlers.cs` + `ScannerService.cs`):
+  `scanner.processes`, `scanner.attach`, `scanner.scan`, `scanner.refine`, `scanner.page`, `scanner.cancel`,
+  `scanner.release`; session/operation dictionaries; `operationId` cancel support; `scanner.progress` events
+  (`kind`, `operationId`, `sessionId`, `workDone`, `workTotal`, `hitCount`); hits serialized with hex address
+  strings (JS-safe) and typed display values; 500-hit preview + paging.
+- Vue: **Memory scanner** tab (`src/components/ScannerView.vue`) — process list/filter/attach summary, value
+  type/value/max-hits form, progress bar + cancel, refine controls (all five compares), virtualized-ish results
+  table with `Load more` paging, session release.
+- Tests: `GameBench.ScanFixture` (child process with 64 KiB native block: u32 `0x13579BDF` at +0x100, u32
+  `0x2468ACE0` at +0x104, u64 `0xFEDCBA9876543210` at +0x108, UTF-8 marker +0x200, UTF-16 marker +0x280,
+  `DE AD 12 EF` +0x300, f32 123.5 +0x400, f64 456.75 +0x408); `GameBench.Engine.Tests` (10 tests: discovery/open,
+  read/write round-trip, typed/string/wildcard scans, tiny-chunk boundary overlap, refine all compares + exact,
+  max-results truncation, cancellation, progress, `NativeBlock.LiveBlocks` leak check, invalid input);
+  `GameBench.Backend.Tests` (3 tests: full handler round-trip paging/release, validation error envelopes,
+  cancel-unknown + truncation).
+- End-to-end verified through hostfxr (`tauri-csharp-bridge` probe): `scanner.processes` (507 procs),
+  `attach` self, `scan` u8 0 cap 3 → 3 hits truncated, `refine` unchanged, `release`.
+
+**Honest gaps carried into M2+**
+
+- Scanner UI is read-only; `ProcessSession.WriteMemory` exists in the engine but no edit/freeze UI or undo
+  journal yet.
+- No snapshot files (`GBS1`), saved tables, pointer scan, or watch/freeze loop yet (M2 in §7).
+- All readable regions are scanned by default; `regionFilter` exists in the engine constructor but is not yet
+  surfaced in the UI/JSON API.
+- SIMD-vs-scalar differential fuzz + malformed-`/proc` corpus are minimal so far (Anvil's own SimdSpan width
+  ladder covers fallback; our tests cover wildcard/boundary/pattern cases). Add explicit differential tests in
+  M2 hardening.
+- `Require...` parameter validation messages live in `ScannerHandlers.cs`; method names are case-sensitive.

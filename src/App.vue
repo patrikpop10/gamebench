@@ -7,6 +7,9 @@ import {
   type PingResult,
   type TickEvent,
 } from "./lib/bridge";
+import ScannerView from "./components/ScannerView.vue";
+
+const activeView = ref<"bridge" | "scanner">("bridge");
 
 const info = ref<AppInfo | null>(null);
 const infoError = ref("");
@@ -121,6 +124,24 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="shell">
+    <nav class="view-tabs" aria-label="GameBench views">
+      <button
+        class="tab"
+        :class="{ active: activeView === 'bridge' }"
+        @click="activeView = 'bridge'"
+      >
+        Bridge demo
+      </button>
+      <button
+        class="tab"
+        :class="{ active: activeView === 'scanner' }"
+        @click="activeView = 'scanner'"
+      >
+        Memory scanner
+      </button>
+    </nav>
+
+    <template v-if="activeView === 'bridge'">
     <header class="hero">
       <div>
         <p class="eyebrow">GameBench · M0 bridge</p>
@@ -242,6 +263,9 @@ onBeforeUnmount(() => {
       <code>onEvent&lt;T&gt;(name, handler)</code> · add handlers in
       <code>src-dotnet/GameBench.Backend/BackendHandlers.cs</code>
     </footer>
+    </template>
+
+    <ScannerView v-else />
   </main>
 </template>
 
@@ -250,6 +274,37 @@ onBeforeUnmount(() => {
   max-width: 1080px;
   margin: 0 auto;
   padding: 40px 28px 32px;
+}
+
+.view-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 24px;
+  padding: 4px;
+  width: fit-content;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.tab {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.tab:hover {
+  opacity: 1;
+}
+
+.tab.active {
+  background: #4f6ef7;
+  color: #fff;
+  opacity: 1;
 }
 
 .hero {
@@ -535,6 +590,11 @@ input:focus {
 }
 
 @media (prefers-color-scheme: dark) {
+  .view-tabs {
+    background: rgba(20, 27, 45, 0.72);
+    border-color: rgba(122, 140, 175, 0.25);
+  }
+
   .eyebrow {
     color: #9db0ff;
   }

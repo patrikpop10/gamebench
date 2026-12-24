@@ -33,3 +33,77 @@ export interface TickEvent {
   count: number;
   timeUtc: string;
 }
+
+export interface ScannerProcess {
+  pid: number;
+  name: string;
+}
+
+export interface ScannerProcessSummary {
+  pid: number;
+  name: string;
+  totalRegions: number;
+  readableRegions: number;
+  writableRegions: number;
+  executableRegions: number;
+  readableBytes: number;
+}
+
+export type ScannerValueType =
+  | "U8"
+  | "I8"
+  | "U16"
+  | "I16"
+  | "U32"
+  | "I32"
+  | "U64"
+  | "I64"
+  | "F32"
+  | "F64"
+  | "Utf8String"
+  | "Utf16String"
+  | "BytePattern";
+
+export type ScannerCompare =
+  | "Exact"
+  | "Changed"
+  | "Unchanged"
+  | "Increased"
+  | "Decreased";
+
+export interface ScannerHit {
+  address: string;
+  value: string;
+}
+
+export interface ScannerScanResponse {
+  sessionId: string;
+  operationId: string;
+  pid: number;
+  valueType: ScannerValueType;
+  value: string;
+  hitCount: number;
+  truncated: boolean;
+  elapsedMs: number;
+  previewLimit: number;
+  hits: ScannerHit[];
+}
+
+export interface ScannerPageResponse {
+  sessionId: string;
+  valueType: ScannerValueType;
+  total: number;
+  offset: number;
+  limit: number;
+  truncated: boolean;
+  hits: ScannerHit[];
+}
+
+export interface ScannerProgressEvent {
+  kind: "scan" | "refine";
+  operationId: string;
+  sessionId: string;
+  workDone: number;
+  workTotal: number;
+  hitCount: number;
+}

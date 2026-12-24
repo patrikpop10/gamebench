@@ -4,15 +4,17 @@ using TauriCSharpBridge;
 
 namespace GameBench.Backend;
 
-/// <summary>Demo handlers proving the bridge. Real GameBench engine handlers plug in here after M0.</summary>
+/// <summary>Handlers registered at startup. Real GameBench engine handlers plug in here.</summary>
 public static class BackendHandlers
 {
     private static readonly object TickerLock = new();
+    private static readonly ScannerService Scanner = new();
     private static Timer? _ticker;
     private static long _tickCount;
 
-    public static BridgeRouter CreateRouter() =>
-        new BridgeRouter()
+    public static BridgeRouter CreateRouter()
+    {
+        var router = new BridgeRouter()
             .On("app.ping", static _ => new JsonObject
             {
                 ["pong"] = true,
@@ -31,6 +33,10 @@ public static class BackendHandlers
             .On("app.echo", static parameters => parameters?.DeepClone())
             .On("demo.startTicker", static _ => StartTicker())
             .On("demo.stopTicker", static _ => StopTicker());
+
+        ScannerHandlers.Register(router, Scanner);
+        return router;
+    }
 
     private static JsonNode StartTicker()
     {

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>GameBench.Engine</RootNamespace>
+    <AssemblyName>GameBench.Engine</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AnvilSharp.Toolkit" Version="0.1.3" />
+  </ItemGroup>
+</Project>

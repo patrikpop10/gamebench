@@ -1,8 +1,9 @@
 # GameBench — How to use
 
-This repo currently contains the **M0 desktop shell**: a Tauri 2 + Vue 3 UI talking to a C# backend through the
-reusable [`../tauri-csharp-bridge`](../tauri-csharp-bridge/README.md) project. The decompiler / memory-scanner
-engines are parked behind the design contract in [`SPEC.md`](SPEC.md) and are not implemented yet.
+This repo currently contains the **M0 desktop shell + M1 memory scanner core**: a Tauri 2 + Vue 3 UI talking to a
+C# backend through the reusable [`../tauri-csharp-bridge`](../tauri-csharp-bridge/README.md) project, plus an
+Anvil-based scanner engine (`GameBench.Engine`). The decompiler/patch milestones are parked behind the design
+contract in [`SPEC.md`](SPEC.md).
 
 ## 1. Prerequisites
 
@@ -18,6 +19,28 @@ engines are parked behind the design contract in [`SPEC.md`](SPEC.md) and are no
     tauri-csharp-bridge/
   ```
   `src-tauri/Cargo.toml` and `GameBench.Backend.csproj` reference it by relative path.
+- **Linux process permissions** for the scanner: same-user `process_vm_readv` access (the `yama` ptrace rules
+  allow a parent process to read its children; for an arbitrary app, check
+  `cat /proc/sys/kernel/yama/ptrace_scope` — `0` allows same-user attach; `1` requires being the parent or
+  `CAP_SYS_PTRACE`). The test suite scans its own child fixture, so tests work without changing `ptrace_scope`.
+
+### Install a published release instead of building (curl / wget)
+
+If you just want to run GameBench on Linux x86-64, install the latest GitHub release (published by
+`.github/workflows/release.yml` on `v*` tags) into `~/.local/share/gamebench` + `~/.local/bin/gamebench`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
+# or with wget:
+wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
+```
+
+Options: `--version v0.1.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+`--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
+The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
+and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
+(`Microsoft.NETCore.App 11.x`) and **WebKitGTK 4.1** (`webkit2gtk-4.1` on Arch/Manjaro or
+`libwebkit2gtk-4.1-0` on Debian/Ubuntu) on the machine; release builds are made on Ubuntu 24.04 (glibc 2.39).
 
 ## 2. Run the app
 
@@ -44,9 +67,9 @@ If the app cannot find the backend, point Rust at a specific folder explicitly:
 GAMEBENCH_DOTNET_DIR=/absolute/path/to/dotnet npm run tauri dev
 ```
 
-## 3. Use the demo shell
+## 3. Use the bridge demo tab
 
-The M0 UI exercises the bridge:
+The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
 
 - **Backend card** — shows `app.info` from C# (runtime, .NET version, OS, PID). `Refresh` re-queries it;
   `Ping C#` calls `app.ping` and shows round-trip time + timestamp.
@@ -56,16 +79,46 @@ The M0 UI exercises the bridge:
   `BridgeRuntime.Emit`, Rust forwards it as a Tauri event, and the Vue list updates live. `Stop` calls
   `demo.stopTicker`.
 
-## 4. Where to change things
+## 4. Use the memory scanner tab
+
+1. Switch to **Memory scanner** in the top tabs.
+2. **Process**: `Refresh list` loads local Linux PIDs/names; filter by name/pid, pick a process, press `Attach`.
+   The summary shows readable region count and readable bytes; errors (missing process, permission denied) appear
+   inline.
+3. **Scan**: choose a value type (`U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
+   `BytePattern`), enter a value and `Max hits` (default 2000, capped at 100000), press `Scan memory`.
+   - Byte patterns accept hex tokens separated by spaces with wildcards: `DE AD ?? EF`, `48 8B ? 05`.
+   - A progress bar streams `scanner.progress` events; `Cancel` calls `scanner.cancel` for the running
+     `operationId`.
+   - The results panel shows address/value hits; when `hitCount` exceeds the initial preview, use `Load more`
+     (`scanner.page`) to append pages.
+4. **Refine**: with an active session, choose `Exact`, `Changed`, `Unchanged`, `Increased` or `Decreased`.
+   `Exact` uses the editable value field (pre-filled after the initial scan); the others compare each hit's
+   current value to its value at the previous scan (numeric types only). `Clear results` releases the session.
+5. Typical workflow: scan for a known value (e.g. current health/ammo/gold), change events in-game, refine with
+   `Changed` or `Increased`/`Decreased` until a small address list remains, then snapshot/edit what you need.
+
+The M1 scanner UI is **read-only** (scan/refine). The engine already exposes `ProcessSession.WriteMemory`
+(`process_vm_writev`) and the backend keeps a scan session per window; freeze/watch/snapshot-file/pointer-scan
+UI and editing controls are the planned M2 work. Scans operate on every readable region reported by
+`/proc/<pid>/maps`; large processes are scanned in 4 MiB chunks across worker threads with chunk-overlap
+handling for matches crossing boundaries.
+
+## 5. Where to change things
 
 | Goal | File |
 |---|---|
-| UI / demo panels | `src/App.vue`, `src/style.css` |
+| UI / demo panels | `src/App.vue`, `src/components/ScannerView.vue`, `src/style.css` |
 | Frontend bridge helpers/types | `src/lib/bridge.ts` |
-| Add/change backend handlers | `src-dotnet/GameBench.Backend/BackendHandlers.cs` |
+| Add/change backend handlers | `src-dotnet/GameBench.Backend/BackendHandlers.cs`, `ScannerHandlers.cs` |
+| Scanner service (sessions/ops/progress/page) | `src-dotnet/GameBench.Backend/ScannerService.cs` |
+| Process session (maps + libc read/write) | `src-dotnet/GameBench.Engine/ProcessSession.cs` |
+| Scan engine (SIMD search, worker rings, refine) | `src-dotnet/GameBench.Engine/ScanEngine.cs`, `ScanModels.cs` |
 | Native entry points (`Invoke`/`Free`/`RegisterEmit`) | `src-dotnet/GameBench.Backend/BridgeEntry.cs` |
 | Tauri command + dotnet-dir resolution + event forwarding | `src-tauri/src/lib.rs` |
 | Tauri config (dev/build commands, window, resources) | `src-tauri/tauri.conf.json` |
+| Controlled test target | `tests/GameBench.ScanFixture/Program.cs` |
+| Scanner tests | `tests/GameBench.Engine.Tests/`, `tests/GameBench.Backend.Tests/` |
 | Reusable bridge internals | `../tauri-csharp-bridge/` (own repo, own docs/usage) |
 
 ### Add a request handler
@@ -127,10 +180,11 @@ calls on a blocking thread pool so the UI thread stays responsive. See
 [`../tauri-csharp-bridge/docs/USAGE.md`](../tauri-csharp-bridge/docs/USAGE.md) for contract details, error shapes,
 threading notes, and packaging guidance.
 
-## 5. Build and check without launching the GUI
+## 6. Build and check without launching the GUI
 
 ```bash
-dotnet build GameBench.slnx                    # C# backend + bridge reference
+dotnet build GameBench.slnx                    # engine + backend + tests
+dotnet test GameBench.slnx                     # scanner engine + handler tests (real child fixture)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -146,7 +200,7 @@ npm run tauri build
 stages it into `src-tauri/resources/dotnet/`, which Tauri bundles as the `dotnet/` resource directory. Rust checks
 the folder next to the executable first, then the bundled resource directory, then `GAMEBENCH_DOTNET_DIR`.
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 - **`could not find GameBench.Backend.dll; looked in: ...`** — the backend has not been built or the sibling
   bridge/backend path is wrong. Run `dotnet build src-dotnet/GameBench.Backend/GameBench.Backend.csproj`, or set
@@ -161,9 +215,26 @@ the folder next to the executable first, then the bundled resource directory, th
 - **Blank/white window on Hyprland/NVIDIA** — `src-tauri/src/main.rs` already sets the same WebKitGTK/NVIDIA
   environment workarounds as `docu-atlas`; if it still happens, check the terminal output for WebKit errors.
 - **Need stack traces on bridge errors** — run with `TAURI_CSHARP_BRIDGE_DEBUG=1`.
+- **`Could not read any memory from process …`** — `process_vm_readv` was denied for all regions. Use the same
+  user as the target, check `ptrace_scope`/`CAP_SYS_PTRACE`, and note that protected/anti-cheat processes will
+  refuse. The fixture tests spawn their target as a child, which works under scope `1`.
+- **`Value '…' is not a valid U32` / invalid byte pattern** — numeric values are decimal integers (no `0x` prefix)
+  unless you use `BytePattern` (hex tokens like `DE AD ?? EF`); floats accept invariant decimal/scientific forms.
+- **`Unknown scan session`** — the session was released or the backend restarted (window reload); run `Scan` again.
+- **Scan is slow or returns huge hit counts** — scanning covers all readable regions; narrow the value type, scan
+  for a more distinctive value/pattern, or raise/lower `Max hits` to see truncation. Cancel stops the operation.
 
-## 7. Project status
+## 8. Project status
 
-- M0 bridge + Vue shell: **done**.
-- Parked next implementation: M1 memory scanner core (`ProcessSession`, `/proc/<pid>/maps`, typed/pattern scan,
-  refine, killable test target) — see [`SPEC.md`](SPEC.md) §4 and §7.
+- **M0 bridge + Vue shell: done** (reusable bridge lives in `../tauri-csharp-bridge/`).
+- **M1 memory scanner core: done** — `ProcessSession` (`/proc` discovery/maps + `process_vm_readv/writev` via
+  Anvil `DynamicLibrary`), `ScanEngine` (`Anvil.Simd.SimdSpan` pattern search, `MpMcRing` job workers,
+  `NativePool` buffers, typed/string/byte-pattern scans, refine predicates, cancel/progress), scanner handlers +
+  `ScannerView.vue`, controlled fixture and 13 tests across engine/backend suites.
+- **Release pipeline: done (workflow)** — `.github/workflows/release.yml` on `v*` tags runs tests, builds the
+  Tauri release binary + C# backend, packages `gamebench-<version>-linux-x64.tar.gz` + `checksums.txt`,
+  publishes the GitHub Release, and verifies `scripts/install.sh` through raw curl/wget one-liners
+  (`--downloader curl` / `--downloader wget`), latest resolution, and `--uninstall`. Tag version must match
+  `src-tauri/Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`.
+- **Next (M2)**: watch/freeze/edit with undo journal, snapshot files + diff, saved tables, pointer scan; then
+  M3/M4 managed decompiler and M5/M6 native decompiler/patch milestones per [`SPEC.md`](SPEC.md).
