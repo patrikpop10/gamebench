@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="../../../tauri-csharp-bridge/dotnet/TauriCSharpBridge/TauriCSharpBridge.csproj" />
     <ProjectReference Include="../GameBench.Engine/GameBench.Engine.csproj" />
+    <ProjectReference Include="../GameBench.Compiler/GameBench.Compiler.csproj" />
   </ItemGroup>
 
   <!-- Also stage the backend for Tauri's bundled resources (dev uses target/<cfg>/dotnet instead). -->

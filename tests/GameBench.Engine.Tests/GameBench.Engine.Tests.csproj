@@ -14,5 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src-dotnet/GameBench.Engine/GameBench.Engine.csproj" />
     <ProjectReference Include="../GameBench.ScanFixture/GameBench.ScanFixture.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../GameBench.DecompilerFixture/GameBench.DecompilerFixture.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

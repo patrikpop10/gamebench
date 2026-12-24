@@ -9,8 +9,8 @@ import {
 } from "./lib/bridge";
 import ScannerView from "./components/ScannerView.vue";
 import WatchlistView from "./components/WatchlistView.vue";
-
-const activeView = ref<"bridge" | "scanner" | "watchlist">("bridge");
+import DecompilerView from "./components/DecompilerView.vue";
+import { nav } from "./lib/navigation";
 
 const info = ref<AppInfo | null>(null);
 const infoError = ref("");
@@ -128,28 +128,35 @@ onBeforeUnmount(() => {
     <nav class="view-tabs" aria-label="GameBench views">
       <button
         class="tab"
-        :class="{ active: activeView === 'bridge' }"
-        @click="activeView = 'bridge'"
+        :class="{ active: nav.activeView === 'bridge' }"
+        @click="nav.activeView = 'bridge'"
       >
         Bridge demo
       </button>
       <button
         class="tab"
-        :class="{ active: activeView === 'scanner' }"
-        @click="activeView = 'scanner'"
+        :class="{ active: nav.activeView === 'scanner' }"
+        @click="nav.activeView = 'scanner'"
       >
         Memory scanner
       </button>
       <button
         class="tab"
-        :class="{ active: activeView === 'watchlist' }"
-        @click="activeView = 'watchlist'"
+        :class="{ active: nav.activeView === 'watchlist' }"
+        @click="nav.activeView = 'watchlist'"
       >
         Watchlist
       </button>
+      <button
+        class="tab"
+        :class="{ active: nav.activeView === 'decompiler' }"
+        @click="nav.activeView = 'decompiler'"
+      >
+        Decompiler
+      </button>
     </nav>
 
-    <template v-if="activeView === 'bridge'">
+    <template v-if="nav.activeView === 'bridge'">
     <header class="hero">
       <div>
         <p class="eyebrow">GameBench · M0 bridge</p>
@@ -273,8 +280,9 @@ onBeforeUnmount(() => {
     </footer>
     </template>
 
-    <ScannerView v-else-if="activeView === 'scanner'" />
-    <WatchlistView v-else />
+    <ScannerView v-else-if="nav.activeView === 'scanner'" />
+    <WatchlistView v-else-if="nav.activeView === 'watchlist'" />
+    <DecompilerView v-else />
   </main>
 </template>
 

@@ -1,9 +1,11 @@
 # GameBench — local game workbench (SPEC)
 
-Status: **M0 + M1 + M2 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0), memory scanner core (M1), and
-watch/edit/freeze + snapshots/diff + saved tables + pointer scan (M2) are built; the decompiler milestones (M3+)
-remain planned. Reusable bridge: [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation
-notes: §10 (M1) and §11 (M2).
+Status: **M0 + M1 + M2 + M3 + M4 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0), memory scanner core
+(M1), watch/edit/freeze + snapshots/diff + saved tables + pointer scan (M2), managed .NET metadata/IL +
+decompiler workbench (M3), and managed edit/compile/apply + decompiled ↔ live memory links (M4) are built;
+M5+ (native decompiler/patch/modules) remain planned. Reusable bridge:
+[`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation notes: §10 (M1), §11 (M2),
+§12 (M3), §13 (M4).
 
 Working name: **GameBench** (placeholder; rename before any public release).
 
@@ -244,8 +246,8 @@ All binary formats are little-endian, versioned, with explicit sizes and CRC32 (
 | **M0 — Bridge + Vue shell** ✅ | Tauri 2 + Vue 3 app; in-process C# host via hostfxr; `dotnet_invoke`, C#→Rust events, handler registry; smoke example; Vue demo UI; this SPEC | Headless bridge smoke passes (`app.ping`, `app.echo`, error path, `demo.tick` event); `dotnet build GameBench.slnx`; `npm run build`; `cargo check`; app launches in dev |
 | **M1 — Process session + scan core** ✅ | Process picker/attach, maps parser, typed/pattern scans, refine predicates, results table, cancellation/progress; Scanner view in UI | Controlled target-process fixture; SIMD-vs-scalar differential tests; end-to-end invoke from Vue — **met** with fixture tests (10 engine + 3 backend), hostfxr probe (`scanner.processes/attach/scan/refine/release`), Vue Scanner view build; §10 |
 | **M2 — Watch/freeze/snapshots/pointer scan** ✅ | Watchlist, freeze/edit with undo, snapshots + diff, saved tables, pointer-chain scan | Persistence round-trip + kill recovery; permission-failure UX; no GC hot-path leaks — **met**: 4 new engine tests (ValueCodec, pointer chain, GBS1 snapshot save/load/diff/corruption) + 4 new backend handler tests (watch/freeze/undo/remove, tables round-trip, snapshot diff, pointer scan), atomic temp-replace writes/CRC; §11 |
-| **M3 — Managed decompiler (metadata/IL)** | ECMA-335 reader, IL disassembly, C# decompilation for common patterns, assembly tree/search/xrefs, analysis cache | Corpus of compiled C# methods with normalized expectations; malformed assembly fuzz; viewer UI |
-| **M4 — Managed edit/compile/apply + linking** | In-app edit, Roslyn compile helper + diagnostics, DLL replace/backup/journal, restart/hot-load path; decompiled ↔ live memory links | End-to-end modify a sample C# game/test assembly, load, verify in memory; backup/revert tests |
+| **M3 — Managed decompiler (metadata/IL)** ✅ | ECMA-335 reader, IL disassembly, C# decompilation for common patterns, assembly tree/search/xrefs, analysis cache | Corpus of compiled C# methods with normalized expectations; malformed assembly fuzz; viewer UI — **met except persistent analysis cache (deferred)**: 6 managed tests (IL decoder, metadata/search, straight-line decompile, branch/loop labels, xrefs, malformed fuzz), 2 backend handler tests (`decompiler.*`), Decompiler UI tab; metadata tables via in-box `System.Reflection.Metadata` over Anvil `MemoryMap`, IL decode via Anvil `BinReader`; §12 |
+| **M4 — Managed edit/compile/apply + linking** ✅ | In-app edit, Roslyn compile helper + diagnostics, DLL replace/backup/journal, restart/hot-load path; decompiled ↔ live memory links | End-to-end modify a sample C# game/test assembly, load, verify in memory; backup/revert tests — **met**: Roslyn compile preview + mapped diagnostics, Mono.Cecil method-body patch, atomic DLL replace, backup copy + JSONL journal + hash-guarded revert, patched fixture method executed in a collectible load context, original hash restored on revert, watch ↔ method links persisted in tables; restart-required semantics (no hot-load yet); §13 |
 | **M5 — Native ELF decompiler-lite** | ELF loader, x86-64 decoder, CFG/function recovery, xrefs/strings, IR + pseudo-C for common ops with asm fallback; analysis cache | Corpus of compiled C snippets; deterministic analysis; graceful unsupported-op fallback |
 | **M6 — Native live patch/debug + mod modules** | Breakpoints/step/registers/watchpoints, byte patch assembler/trampolines, patch journal/revert; native mod module compile/inject (ELF) | Patch/verify/revert on fixture binaries/processes; crash-recovery of journal; updated demo game test |
 | **M7 — Proton/PE + polish** | PE/Wine/Proton support (analysis + memory + patch strategy), rich UI linking/notes/export, performance/hardening | Proton fixture; full e2e; perf/RSS budgets; security/robustness review |
@@ -279,13 +281,73 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - **Proton/Wine** adds PE/hooking complexity; initial supported native host is Linux ELF; PE analysis can come first.
 - **Permissions:** attaching requires same-user ptrace or `CAP_SYS_PTRACE` / `ptrace_scope` adjustments; UI must
   explain and never escalate silently.
-- **Roslyn in the bridge process:** may require a JIT/helper process for compilation; keep compile isolated from
-  scanning. Decide in M4.
+- **Roslyn in the bridge process:** M4 runs Roslyn in-process in the backend (no helper JIT process yet; keep
+  compile calls serialized/isolated from scanning hot paths). A helper process remains a future hardening option if
+  compilation pressure or dependency conflicts appear.
 - **Anti-cheat/online games** unsupported; tool should refuse/warn for protected processes where detectable and
   document the single-player/offline boundary.
 - **Name & branding:** `GameBench` is a placeholder.
-- **Next step:** M3 (managed .NET metadata/IL reader + C# decompiler workbench); native decompiler milestones stay
-  parked behind this contract.
+- **Next step:** M5/M6 native milestones (ELF decompiler-lite, native live patch/debug/modules); managed
+  hot-load, richer properties/generics editing, and persistent analysis cache can follow as hardening.
+
+---
+
+---
+
+## 10. M1 implementation notes (done)
+
+**Shipped**
+
+- `src-dotnet/GameBench.Engine/` (AnvilSharp.Toolkit 0.1.3):
+  - `ProcessSession`: `/proc` process discovery, `/proc/<pid>/maps` parsing (start/end/perms/offset/path),
+    `process_vm_readv`/`process_vm_writev` via `Anvil.Interop.DynamicLibrary` (`libc.so.6`; includes the
+    6-argument flags=0 ABI of glibc 2.44), partial-read handling, `TryReadMemory`/`ReadMemory`/
+    `TryWriteMemory`/`WriteMemory`, `ProcessSummary` counts.
+  - `ScanEngine`: `ParsedQuery` for `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
+    `BytePattern` (hex tokens + `?`/`??`/`*` wildcards); initial scan splits readable regions into 4 MiB
+    chunks with pattern-length overlap, distributes `ChunkJob`s through `Anvil.Collections.MpMcRing`, workers
+    lease buffers from per-worker `Anvil.Memory.NativePool`, pattern search uses `Anvil.Simd.SimdSpan.IndexOf`;
+    progress via timer/Interlocked counters with throttled callbacks; cancellation token checked per chunk/match;
+    result cap (`maxResults`) with `truncated` flag; worker results sorted by address.
+  - Refine: `Exact` re-parses the target value (numeric/string/pattern), `Changed`/`Unchanged`/`Increased`/
+    `Decreased` compare current value against each hit's stored value for numeric types; per-hit reads reuse
+    scratch buffer; optional `regionFilter` for scoped engine scans.
+  - Models: `ScanValueType`, `ScanCompare`, `ScanHit(Address, RawValue)`, `ScanProgress`, `ScanSessionState`
+    with `SyncRoot`, `Hits`, `Truncated`, `MaxResults`.
+- Backend bridge handlers (`ScannerHandlers.cs` + `ScannerService.cs`):
+  `scanner.processes`, `scanner.attach`, `scanner.scan`, `scanner.refine`, `scanner.page`, `scanner.cancel`,
+  `scanner.release`; session/operation dictionaries; `operationId` cancel support; `scanner.progress` events
+  (`kind`, `operationId`, `sessionId`, `workDone`, `workTotal`, `hitCount`); hits serialized with hex address
+  strings (JS-safe) and typed display values; 500-hit preview + paging.
+- Vue: **Memory scanner** tab (`src/components/ScannerView.vue`) — process list/filter/attach summary, value
+  type/value/max-hits form, progress bar + cancel, refine controls (all five compares), virtualized-ish results
+  table with `Load more` paging, session release.
+- Tests: `GameBench.ScanFixture` (child process with 64 KiB native block: u32 `0x13579BDF` at +0x100, u32
+  `0x2468ACE0` at +0x104, u64 `0xFEDCBA9876543210` at +0x108, UTF-8 marker +0x200, UTF-16 marker +0x280,
+  `DE AD 12 EF` +0x300, f32 123.5 +0x400, f64 456.75 +0x408); `GameBench.Engine.Tests` (10 tests: discovery/open,
+  read/write round-trip, typed/string/wildcard scans, tiny-chunk boundary overlap, refine all compares + exact,
+  max-results truncation, cancellation, progress, `NativeBlock.LiveBlocks` leak check, invalid input);
+  `GameBench.Backend.Tests` (3 tests: full handler round-trip paging/release, validation error envelopes,
+  cancel-unknown + truncation).
+- End-to-end verified through hostfxr (`tauri-csharp-bridge` probe): `scanner.processes` (507 procs),
+  `attach` self, `scan` u8 0 cap 3 → 3 hits truncated, `refine` unchanged, `release`.
+
+**Honest gaps carried into M2+**
+
+- Scanner UI is read-only; `ProcessSession.WriteMemory` exists in the engine but no edit/freeze UI or undo
+  journal yet.
+- With default Linux `kernel.yama.ptrace_scope=1`, `Attach`/`Scan` on a separately-launched game returns a
+  permission error with fix instructions (`sudo sysctl kernel.yama.ptrace_scope=0` or `CAP_SYS_PTRACE`);
+  child-process fixtures/tests are unaffected. A future launcher/helper could avoid requiring the sysctl.
+- Process list includes comm + cmdline and refreshes every 5s; there is no special Proton/Wine parent-child
+  labeling yet (search the command line path).
+- No snapshot files (`GBS1`), saved tables, pointer scan, or watch/freeze loop yet at M1 time (addressed in M2 §11).
+- All readable regions are scanned by default; `regionFilter` exists in the engine constructor but is not yet
+  surfaced in the UI/JSON API.
+- SIMD-vs-scalar differential fuzz + malformed-`/proc` corpus are minimal so far (Anvil's own SimdSpan width
+  ladder covers fallback; our tests cover wildcard/boundary/pattern cases). Add explicit differential tests in
+  M2 hardening.
+- `Require...` parameter validation messages live in `ScannerHandlers.cs`; method names are case-sensitive.
 
 ---
 
@@ -348,61 +410,143 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Saved tables use JSON (not binary `[NativeStruct]`); they store entries/types/notes/frozen display values and
   PID(s), not pointer chains or process identity hashes.
 - Watch current values refresh by polling `watch.list` (~1 s in UI) rather than push events.
-- Decompiler/patch milestones (M3+) remain unimplemented and planned next.
+- Managed decompiler (M3) is implemented in §12 and managed edit/compile/apply + linking (M4) in §13;
+  native/patch milestones remain planned.
 
 ---
 
-## 10. M1 implementation notes (done)
+## 12. M3 implementation notes (done)
 
 **Shipped**
 
-- `src-dotnet/GameBench.Engine/` (AnvilSharp.Toolkit 0.1.3):
-  - `ProcessSession`: `/proc` process discovery, `/proc/<pid>/maps` parsing (start/end/perms/offset/path),
-    `process_vm_readv`/`process_vm_writev` via `Anvil.Interop.DynamicLibrary` (`libc.so.6`; includes the
-    6-argument flags=0 ABI of glibc 2.44), partial-read handling, `TryReadMemory`/`ReadMemory`/
-    `TryWriteMemory`/`WriteMemory`, `ProcessSummary` counts.
-  - `ScanEngine`: `ParsedQuery` for `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
-    `BytePattern` (hex tokens + `?`/`??`/`*` wildcards); initial scan splits readable regions into 4 MiB
-    chunks with pattern-length overlap, distributes `ChunkJob`s through `Anvil.Collections.MpMcRing`, workers
-    lease buffers from per-worker `Anvil.Memory.NativePool`, pattern search uses `Anvil.Simd.SimdSpan.IndexOf`;
-    progress via timer/Interlocked counters with throttled callbacks; cancellation token checked per chunk/match;
-    result cap (`maxResults`) with `truncated` flag; worker results sorted by address.
-  - Refine: `Exact` re-parses the target value (numeric/string/pattern), `Changed`/`Unchanged`/`Increased`/
-    `Decreased` compare current value against each hit's stored value for numeric types; per-hit reads reuse
-    scratch buffer; optional `regionFilter` for scoped engine scans.
-  - Models: `ScanValueType`, `ScanCompare`, `ScanHit(Address, RawValue)`, `ScanProgress`, `ScanSessionState`
-    with `SyncRoot`, `Hits`, `Truncated`, `MaxResults`.
-- Backend bridge handlers (`ScannerHandlers.cs` + `ScannerService.cs`):
-  `scanner.processes`, `scanner.attach`, `scanner.scan`, `scanner.refine`, `scanner.page`, `scanner.cancel`,
-  `scanner.release`; session/operation dictionaries; `operationId` cancel support; `scanner.progress` events
-  (`kind`, `operationId`, `sessionId`, `workDone`, `workTotal`, `hitCount`); hits serialized with hex address
-  strings (JS-safe) and typed display values; 500-hit preview + paging.
-- Vue: **Memory scanner** tab (`src/components/ScannerView.vue`) — process list/filter/attach summary, value
-  type/value/max-hits form, progress bar + cancel, refine controls (all five compares), virtualized-ish results
-  table with `Load more` paging, session release.
-- Tests: `GameBench.ScanFixture` (child process with 64 KiB native block: u32 `0x13579BDF` at +0x100, u32
-  `0x2468ACE0` at +0x104, u64 `0xFEDCBA9876543210` at +0x108, UTF-8 marker +0x200, UTF-16 marker +0x280,
-  `DE AD 12 EF` +0x300, f32 123.5 +0x400, f64 456.75 +0x408); `GameBench.Engine.Tests` (10 tests: discovery/open,
-  read/write round-trip, typed/string/wildcard scans, tiny-chunk boundary overlap, refine all compares + exact,
-  max-results truncation, cancellation, progress, `NativeBlock.LiveBlocks` leak check, invalid input);
-  `GameBench.Backend.Tests` (3 tests: full handler round-trip paging/release, validation error envelopes,
-  cancel-unknown + truncation).
-- End-to-end verified through hostfxr (`tauri-csharp-bridge` probe): `scanner.processes` (507 procs),
-  `attach` self, `scan` u8 0 cap 3 → 3 hits truncated, `refine` unchanged, `release`.
+- Engine (`src-dotnet/GameBench.Engine/`):
+  - `IlDecoder` — all 226 opcodes from `System.Reflection.Emit.OpCodes` (generated static table), decoded with
+    Anvil `BinReader` over IL spans; full operand handling: short/long branch targets relative to next
+    instruction, switch table (count guard + targets), inline I/I8/R/short forms, variable indices, string/field/
+    method/type/token/sig tokens; `IlInstruction` carries offset/size/opcode/flow/operand/raw token/int/float/
+    targets.
+  - `ManagedAssembly` — maps the PE/assembly file read-only with Anvil `MemoryMap`, creates `PEReader` over the
+    mapped pointer (unsafe, no copy), reads ECMA-335 metadata with the in-box `System.Reflection.Metadata`
+    `MetadataReader` (pragmatic deviation from hand-rolled table parsing; no extra NuGet package); type/field/
+    method enumeration with declaring/nested full names, kinds (class/struct/interface/enum/delegate), base types,
+    accessibilities, generics/parameter names/return types via a `SignatureTypeProvider`, IL size; searches;
+    resolves method/field/type/user-string tokens and formats operands; local signature decoding; xrefs by
+    scanning all method bodies for matching MethodDef/FieldDef tokens; disposal of PEReader/MemoryMap.
+  - `CSharpDecompiler` — stack-expression lifting to C-like pseudocode for args/locals/fields/static fields/calls/
+    callvirt/newobj/box/cast/isinst/ldftn/arithmetic/logical/comparisons/conv/ldstr/ldnull/ldc values/ret/throw;
+    field/method/type resolution for readable expressions; branch/switch/leave emitted as `goto IL_xxxx` + labels;
+    local comments (`v0..`); unsupported opcodes annotated and counted; straight-line methods yield plain
+    assignments/returns (verified on fixture Add/GetHealth/GetName/IsAlive/Damage/ReadStatic).
+- Backend (`DecompilerService` + `DecompilerHandlers`):
+  `decompiler.load` (path -> id + info, file/directory/malformed validation), `decompiler.types` (filter +
+  offset/limit pages, 500 max), `decompiler.search` (types + methods name match), `decompiler.type` (fields +
+  methods details), `decompiler.decompile` (source + IL list + support flags/local types), `decompiler.xrefs`
+  (intra-assembly callers with token/offset/opcode), `decompiler.close`; tokens/exposed addresses as hex strings;
+  loaded assemblies cached per id with disposal on close; errors wrapped as bridge errors.
+- Frontend: `DecompilerView.vue` tab — path open + assembly info card, search types/methods, filterable/paginated
+  type browser, type detail (fields + clickable methods), method output with support chip, C-like pseudocode
+  code block, callers panel (click caller to decompile) and IL table (offset/opcode/resolved operand); close on
+  unmount/Close; `bridge.ts` types; `App.vue` fourth tab.
+- Tests/fixtures: `GameBench.DecompilerFixture` compiled C# corpus (`Player` with fields/properties/straight-line
+  methods, branch `Pick`, loop `Factorial`, static field, call `Damage`, xref `Caller` -> `Pick`, `MathHelpers`);
+  `ManagedAssemblyTests` 6 tests (IL decoder operands/offsets, metadata enumeration/search, straight-line
+  decompile assertions, branch/loop labels/goto assertions, FindXrefs, malformed/truncated/random-blob fuzz);
+  `DecompilerHandlerTests` 2 tests (load/types/search/type/decompile/xrefs/close round-trip; missing/directory/
+  non-managed/bad-token error paths). Totals: 20 engine + 9 backend = 29 tests, Debug + Release green.
 
-**Honest gaps carried into M2+**
+**Honest gaps / deviations**
 
-- Scanner UI is read-only; `ProcessSession.WriteMemory` exists in the engine but no edit/freeze UI or undo
-  journal yet.
-- With default Linux `kernel.yama.ptrace_scope=1`, `Attach`/`Scan` on a separately-launched game returns a
-  permission error with fix instructions (`sudo sysctl kernel.yama.ptrace_scope=0` or `CAP_SYS_PTRACE`);
-  child-process fixtures/tests are unaffected. A future launcher/helper could avoid requiring the sysctl.
-- Process list includes comm + cmdline and refreshes every 5s; there is no special Proton/Wine parent-child
-  labeling yet (search the command line path).
-- No snapshot files (`GBS1`), saved tables, pointer scan, or watch/freeze loop yet (M2 in §7).
-- All readable regions are scanned by default; `regionFilter` exists in the engine constructor but is not yet
-  surfaced in the UI/JSON API.
-- SIMD-vs-scalar differential fuzz + malformed-`/proc` corpus are minimal so far (Anvil's own SimdSpan width
-  ladder covers fallback; our tests cover wildcard/boundary/pattern cases). Add explicit differential tests in
-  M2 hardening.
-- `Require...` parameter validation messages live in `ScannerHandlers.cs`; method names are case-sensitive.
+- Metadata tables/signatures use `System.Reflection.Metadata` over Anvil `MemoryMap`; the spec's "parse ECMA-335
+  with Anvil BinReader/NativeStruct" was narrowed to Anvil-owned mmap + IL decoding to keep the reader reliable
+  without adding dependencies. `IlDecoder` covers every opcode.
+- No persistent analysis cache yet (assemblies are cached in memory per backend session; re-opening reparses
+  metadata/IL on demand). Still deferred to M5+ hardening after M4.
+- Decompiler is a subset: control flow is labels + `goto IL_xxxx` (not structured if/else/while); array init
+  (`newarr`/`stelem.*`/`ldelem.*`, e.g. string interpolation lowering), exception handlers/`leave` details,
+  `constrained.`/`readonly.` semantic nuances, `calli`, `ldobj`/`stobj`/`initobj`, `ldind`/`stind` families and
+  other rare opcodes are annotated as unsupported; locals are `v0…` (no PDB names); no async/iterator state
+  machine recovery; local types list comes from signatures when present; parameter names come from metadata
+  (fallback `argN`); constructor display is simplified.
+- Xrefs scan method bodies for exact token matches inside the same assembly (MethodDef/FieldDef tokens); external
+  MemberRef callers and metadata-only references are not resolved to the definition.
+- UI accepts a typed file path only (no native file dialog / game directory browser).
+- Malformed metadata fuzz covers truncated/random/non-PE blobs; deeper malformed-table/method-body fuzz remains
+  future hardening. No assembly editing/compilation (M4) yet.
+
+---
+
+## 13. M4 implementation notes (done)
+
+**Shipped**
+
+- Compiler (`src-dotnet/GameBench.Compiler/`):
+  - `CSharpMethodCompiler` — validates editable scope (class/struct, non-nested, non-generic type/method, no
+    abstract/interface members, no unknown signature types); generates a C# stub source for the declaring type
+    (fields, constructors, method signatures/parameters; skips compiler-generated `<…>k__BackingField` and other
+    invalid-identifier members), inserts the user's full method declaration, compiles with Roslyn
+    `Microsoft.CodeAnalysis.CSharp` using target DLL folder + `TRUSTED_PLATFORM_ASSEMBLIES` + target DLL references,
+    maps diagnostics back to user snippet lines, validates the compiled method exists with matching name, parameter
+    count and static/instance/constructor shape (`GBPATCH001`…`GBPATCH006`), returns diagnostics + assembly bytes.
+  - `MethodBodyPatcher` — Mono.Cecil reads target + compiled assemblies, copies the compiled method body into the
+    target method by metadata token, remaps variable definitions, parameters (`this` + argument indices), types
+    (`ByReference`/pointer/array/generic instance/modifiers), methods (generic instances, declarations, imported
+    references), fields, branches and exception handlers; writes patched assembly bytes. Unsupported IL forms
+    (`calli`, function pointers, generics) fail with explicit diagnostics.
+  - `CompileModels` — `CompileDiagnostic(Severity,Id,Message,Line,Column)` + `CompilationResult`.
+- Backend (`PatchService`, `DecompilerService`, `WatchService`):
+  - `decompiler.decompile` extended with `typeToken`, `declaringType`, and `editTemplate` (canonical method header
+    + decompiled body when fully supported, otherwise a `throw new NotImplementedException();` skeleton).
+  - `decompiler.previewCompile` — compile-only preview + mapped diagnostics.
+  - `decompiler.applyPatch` — compile, read original bytes, patch in memory, write backup copy under
+    `${GAMEBENCH_DATA_ROOT}/patches/backups/<id>-<file>`, atomically replace the target DLL (temp + rename in the same
+    folder), append a JSONL record (`kind:"apply"`, id, UTC timestamp, assembly path, type/method token + signature,
+    backup path, original/patched SHA-256, note) with fsync; on journal failure restores the original DLL and
+    throws. Reloads the mapped assembly and returns `restartRequired: true` (running processes keep loaded code).
+  - `decompiler.patches` — replays `patches/journal.jsonl` into apply/revert records per assembly, skipping corrupt or
+    non-JSON lines; `active` false after a revert record unlinks it.
+  - `decompiler.revertPatch` — checks backup SHA-256 against recorded original hash and current DLL SHA-256 against
+    the recorded patched hash (refuses if a newer patch/modification is present), atomically restores backup,
+    appends a `kind:"revert"` journal record, reloads mapped assemblies with that path.
+  - Watch linking — `watch.linkMethod` stores `{assemblyName, assemblyPath, typeName, typeToken, methodToken,
+    signature}` on a numeric watch item and returns it in `watch.list` responses; `watch.unlinkMethod` clears it;
+    saved tables persist/restore `linkedMethod`.
+- Frontend:
+  - `DecompilerView.vue` — **Edit & compile** editor (pre-filled template, optional note, Preview compile with
+    mapped diagnostics list, Apply patch), patch history panel (active/reverted chips, method signature, timestamp,
+    note, backup path, Revert action), **Link to watch…** panel (refreshes watchlist, shows addresses/values/notes
+    and current links, one-click Link); output header now also shows declaring type + metadata tokens; tab
+    navigation.
+  - `WatchlistView.vue` — linked-method card per watch row with **Open in Decompiler** and **Unlink**.
+  - `src/lib/navigation.ts` — reactive cross-tab navigation request (`openDecompilerMethod(path, methodToken)`);
+    `App.vue` tabs use shared `nav.activeView`; `DecompilerView` consumes a pending request on mount/update by
+    loading the assembly path and decompiling the token.
+  - `bridge.ts` — `LinkedMethod`, decompile `typeToken/declaringType/editTemplate`, `CompileDiagnostic`,
+    `CompilePreviewResponse`, `PatchRecord`, `ApplyPatchResponse`, `PatchesResponse`, `RevertPatchResponse`.
+- Tests/fixtures: `PatchHandlerTests` 3 tests — compile preview diagnostics line mapping + wrong-signature rejection;
+  apply → patched assembly decompiles to new body and executes in a collectible load context (`Add(6,7)=42`);
+  stacked second patch (`a-b`) → revert older refused → revert newer restores prior hash → revert older restores
+  exact original bytes/hash and original behavior (`13`); invalid source leaves file untouched; external
+  `System.Math` imports remap fine; journal listing skips corrupt lines. Existing table test now also asserts
+  link → save → load preserves `linkedMethod` and `unlink` clears it. Totals: 20 engine + 12 backend = 32 tests,
+  Debug + Release green.
+
+**Honest gaps / deviations**
+
+- Editable scope is one method body on non-generic class/struct types without abstract/interface members and without
+  nested/generic types; properties/events are not synthesized in stubs (auto-property backing fields are skipped),
+  so editing a method that references an auto-property may need manual field access instead. Generic methods/types,
+  strong-name re-signing, and cross-assembly game references (beyond the target folder + runtime references) are not
+  surfaced in the UI yet.
+- Patches affect the DLL on disk; running processes are not hot-loaded/injected (`restartRequired: true`). A game
+  restart (or reinjecting via a future mod loader) picks up the patched DLL.
+- Journal stores backup path + hashes/notes rather than raw old/new byte arrays in JSONL; backup files hold original
+  bytes. Atomic temp+rename prevents torn DLLs, but a crash after DLL replace and before journal append leaves an
+  orphan backup and an unjournaled patched DLL (no two-phase pending marker yet). Revert is intentionally strict
+  (backup hash + current patched hash) and does not attempt three-way merge.
+- `MethodBodyPatcher` maps exception-handler boundaries and common operands; unusual IL (`calli`, function pointers,
+  generic parameters) throws `NotSupportedException` with a bridge diagnostic rather than emitting wrong code.
+- Decompiled ↔ live memory links connect a watched address record to method metadata (`assemblyPath` + tokens); they
+  do not infer static-field/memory addresses automatically from the decompiled code. The table keeps the path and
+  tokens, so after a game update tokens/paths may need relinking.
+- Compilation runs in-process in the backend with Roslyn caches loaded on first use (startup/compile latency grows
+  vs M3); no separate compile helper process yet. Bundle size increases due to Roslyn + Mono.Cecil dependencies.

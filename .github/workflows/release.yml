@@ -108,7 +108,10 @@ jobs:
           test -f "$STAGE/dotnet/GameBench.Backend.dll"
           test -f "$STAGE/dotnet/GameBench.Backend.runtimeconfig.json"
           test -f "$STAGE/dotnet/GameBench.Engine.dll"
+          test -f "$STAGE/dotnet/GameBench.Compiler.dll"
           test -f "$STAGE/dotnet/Anvil.dll"
+          test -f "$STAGE/dotnet/Mono.Cecil.dll"
+          test -f "$STAGE/dotnet/Microsoft.CodeAnalysis.CSharp.dll"
           tar -czf "$OUT/$ASSET" -C "$STAGE" .
           ( cd "$OUT" && sha256sum "$ASSET" > "$ASSET.sha256" )
           rm -rf "$STAGE"

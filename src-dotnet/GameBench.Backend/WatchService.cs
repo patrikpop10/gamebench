@@ -12,6 +12,16 @@ internal sealed class WatchService : IDisposable
 {
     private const int MaxUndo = 200;
 
+    private sealed class LinkedMethod
+    {
+        public string AssemblyName = "";
+        public string AssemblyPath = "";
+        public string TypeName = "";
+        public string TypeToken = "";
+        public string MethodToken = "";
+        public string Signature = "";
+    }
+
     private sealed class WatchItem
     {
         public string Id = "";
@@ -22,6 +32,7 @@ internal sealed class WatchService : IDisposable
         public ulong CurrentRaw;
         public ulong? FrozenRaw;
         public string? LastError;
+        public LinkedMethod? LinkedMethod;
     }
 
     private sealed class UndoEntry
@@ -287,6 +298,41 @@ internal sealed class WatchService : IDisposable
         }
     }
 
+    public JsonObject LinkMethod(
+        string id,
+        string assemblyName,
+        string? assemblyPath,
+        string typeName,
+        string typeToken,
+        string methodToken,
+        string signature)
+    {
+        lock (_gate)
+        {
+            WatchItem item = FindItem(id);
+            item.LinkedMethod = new LinkedMethod
+            {
+                AssemblyName = assemblyName.Trim(),
+                AssemblyPath = (assemblyPath ?? "").Trim(),
+                TypeName = typeName.Trim(),
+                TypeToken = typeToken.Trim(),
+                MethodToken = methodToken.Trim(),
+                Signature = signature.Trim(),
+            };
+            return BuildResponse(item);
+        }
+    }
+
+    public JsonObject UnlinkMethod(string id)
+    {
+        lock (_gate)
+        {
+            WatchItem item = FindItem(id);
+            item.LinkedMethod = null;
+            return BuildResponse(item);
+        }
+    }
+
     public JsonObject Clear()
     {
         lock (_gate)
@@ -336,6 +382,7 @@ internal sealed class WatchService : IDisposable
                     ["frozenValue"] = item.FrozenRaw is ulong frozen
                         ? ValueCodec.FormatNumeric(item.ValueType, frozen)
                         : null,
+                    ["linkedMethod"] = item.LinkedMethod is null ? null : LinkedMethodJson(item.LinkedMethod),
                 });
             }
 
@@ -425,6 +472,20 @@ internal sealed class WatchService : IDisposable
                 if (entry["frozen"]?.GetValue<bool>() == true && !string.IsNullOrWhiteSpace(frozenText))
                     frozenRaw = ValueCodec.ParseNumeric(valueType, frozenText);
 
+                LinkedMethod? linkedMethod = null;
+                if (entry["linkedMethod"] is JsonObject linkedObject)
+                {
+                    linkedMethod = new LinkedMethod
+                    {
+                        AssemblyName = linkedObject["assemblyName"]?.GetValue<string>() ?? "",
+                        AssemblyPath = linkedObject["assemblyPath"]?.GetValue<string>() ?? "",
+                        TypeName = linkedObject["typeName"]?.GetValue<string>() ?? "",
+                        TypeToken = linkedObject["typeToken"]?.GetValue<string>() ?? "",
+                        MethodToken = linkedObject["methodToken"]?.GetValue<string>() ?? "",
+                        Signature = linkedObject["signature"]?.GetValue<string>() ?? "",
+                    };
+                }
+
                 loaded.Add(new WatchItem
                 {
                     Id = Guid.NewGuid().ToString("N")[..12],
@@ -434,6 +495,7 @@ internal sealed class WatchService : IDisposable
                     Notes = notes,
                     CurrentRaw = currentRaw,
                     FrozenRaw = frozenRaw,
+                    LinkedMethod = linkedMethod,
                 });
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
@@ -587,19 +649,34 @@ internal sealed class WatchService : IDisposable
         }
     }
 
-    private JsonObject ItemToJson(WatchItem item) => new()
+    private JsonObject ItemToJson(WatchItem item)
     {
-        ["id"] = item.Id,
-        ["pid"] = item.Pid,
-        ["address"] = $"0x{item.Address:X}",
-        ["valueType"] = item.ValueType.ToString(),
-        ["value"] = ValueCodec.FormatNumeric(item.ValueType, item.CurrentRaw),
-        ["frozen"] = item.FrozenRaw.HasValue,
-        ["frozenValue"] = item.FrozenRaw is ulong frozen
-            ? ValueCodec.FormatNumeric(item.ValueType, frozen)
-            : null,
-        ["notes"] = item.Notes,
-        ["error"] = item.LastError,
+        JsonObject json = new()
+        {
+            ["id"] = item.Id,
+            ["pid"] = item.Pid,
+            ["address"] = $"0x{item.Address:X}",
+            ["valueType"] = item.ValueType.ToString(),
+            ["value"] = ValueCodec.FormatNumeric(item.ValueType, item.CurrentRaw),
+            ["frozen"] = item.FrozenRaw.HasValue,
+            ["frozenValue"] = item.FrozenRaw is ulong frozen
+                ? ValueCodec.FormatNumeric(item.ValueType, frozen)
+                : null,
+            ["notes"] = item.Notes,
+            ["error"] = item.LastError,
+        };
+        json["linkedMethod"] = item.LinkedMethod is null ? null : LinkedMethodJson(item.LinkedMethod);
+        return json;
+    }
+
+    private static JsonObject LinkedMethodJson(LinkedMethod link) => new()
+    {
+        ["assemblyName"] = link.AssemblyName,
+        ["assemblyPath"] = link.AssemblyPath,
+        ["typeName"] = link.TypeName,
+        ["typeToken"] = link.TypeToken,
+        ["methodToken"] = link.MethodToken,
+        ["signature"] = link.Signature,
     };
 
     private WatchItem FindItem(string id) =>

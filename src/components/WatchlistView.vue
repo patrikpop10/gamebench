@@ -6,6 +6,7 @@ import {
   type WatchItem,
   type WatchResponse,
 } from "../lib/bridge";
+import { openDecompilerMethod } from "../lib/navigation";
 
 const watches = ref<WatchItem[]>([]);
 const undoCount = ref(0);
@@ -124,6 +125,25 @@ async function removeWatch(watch: WatchItem): Promise<void> {
   });
 }
 
+function openLinkedMethod(watch: WatchItem): void {
+  const link = watch.linkedMethod;
+  if (!link?.assemblyPath) {
+    notice.value = "This method link has no assembly path; link it again from the Decompiler tab.";
+    return;
+  }
+  openDecompilerMethod(link.assemblyPath, link.methodToken);
+}
+
+async function unlinkMethod(watch: WatchItem): Promise<void> {
+  await runAction(async () => {
+    const response = await call<WatchResponse>("watch.unlinkMethod", {
+      id: watch.id,
+    });
+    applyResponse(response);
+    notice.value = `Unlinked method from ${watch.address}`;
+  });
+}
+
 async function clearWatches(): Promise<void> {
   await runAction(async () => {
     const response = await call<WatchResponse>("watch.clear");
@@ -213,11 +233,12 @@ onBeforeUnmount(() => {
 <template>
   <section class="watchlist">
     <header class="view-intro">
-      <p class="eyebrow">M2 · watch, edit, freeze, tables</p>
+      <p class="eyebrow">M2/M4 · watch, edit, freeze, tables, method links</p>
       <h2>Watchlist &amp; memory edits</h2>
       <p class="lede">
         Watch addresses found in the scanner, edit values with undo, freeze them
         so the game cannot change them, and save/load address tables locally.
+        Link a watched address to a decompiled method to jump back to its code.
       </p>
     </header>
 
@@ -274,6 +295,31 @@ onBeforeUnmount(() => {
                   <div class="mono">{{ watch.address }}</div>
                   <div v-if="watch.notes" class="muted notes">
                     {{ watch.notes }}
+                  </div>
+                  <div v-if="watch.linkedMethod" class="linked-method">
+                    <div class="mono linked-signature">
+                      {{ watch.linkedMethod.signature }}
+                    </div>
+                    <div class="muted linked-meta">
+                      {{ watch.linkedMethod.typeName }} · {{ watch.linkedMethod.methodToken }}
+                    </div>
+                    <div class="linked-actions">
+                      <button
+                        class="small ghost"
+                        :disabled="busy || !watch.linkedMethod.assemblyPath"
+                        :title="watch.linkedMethod.assemblyPath ? 'Open this method in the Decompiler tab' : 'No assembly path recorded'"
+                        @click="openLinkedMethod(watch)"
+                      >
+                        Open in Decompiler
+                      </button>
+                      <button
+                        class="small ghost danger"
+                        :disabled="busy"
+                        @click="unlinkMethod(watch)"
+                      >
+                        Unlink
+                      </button>
+                    </div>
                   </div>
                   <div v-if="watch.error" class="error row-error">
                     {{ watch.error }}
@@ -517,6 +563,32 @@ button.small {
 .muted {
   color: #62708a;
   font-size: 0.88rem;
+}
+
+.linked-method {
+  margin-top: 8px;
+  padding: 8px 9px;
+  border: 1px solid rgba(79, 110, 247, 0.25);
+  border-radius: 9px;
+  background: rgba(79, 110, 247, 0.06);
+}
+
+.linked-signature {
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.linked-meta {
+  margin-top: 2px;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+
+.linked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .mono {

@@ -244,6 +244,21 @@ public class ScannerHandlerTests
         string watchId = added["watch"]!["id"]!.GetValue<string>();
         OkData("watch.setValue", new JsonObject { ["id"] = watchId, ["value"] = "333" });
 
+        JsonObject linked = OkData("watch.linkMethod", new JsonObject
+        {
+            ["id"] = watchId,
+            ["assemblyName"] = "GameBench.DecompilerFixture",
+            ["assemblyPath"] = "/tmp/game/Managed/Assembly-CSharp.dll",
+            ["typeName"] = "GameBench.DecompilerFixture.Player",
+            ["typeToken"] = "0x02000002",
+            ["methodToken"] = "0x06000004",
+            ["signature"] = "int Add(int a, int b)",
+        });
+        Assert.Equal("0x06000004", linked["watch"]!["linkedMethod"]!["methodToken"]!.GetValue<string>());
+        Assert.Equal(
+            "/tmp/game/Managed/Assembly-CSharp.dll",
+            linked["watch"]!["linkedMethod"]!["assemblyPath"]!.GetValue<string>());
+
         JsonObject saved = OkData("tables.save", new JsonObject { ["name"] = "My Table!" });
         string tableName = saved["name"]!.GetValue<string>();
         Assert.True(saved["saved"]!.GetValue<bool>());
@@ -258,6 +273,11 @@ public class ScannerHandlerTests
         Assert.Single(watches);
         Assert.Equal(targetHex, watches[0]!["address"]!.GetValue<string>());
         Assert.Equal("333", watches[0]!["value"]!.GetValue<string>());
+        Assert.Equal("int Add(int a, int b)", watches[0]!["linkedMethod"]!["signature"]!.GetValue<string>());
+        Assert.Equal("GameBench.DecompilerFixture.Player", watches[0]!["linkedMethod"]!["typeName"]!.GetValue<string>());
+
+        JsonObject unlinked = OkData("watch.unlinkMethod", new JsonObject { ["id"] = watches[0]!["id"]!.GetValue<string>() });
+        Assert.Null(unlinked["watch"]!["linkedMethod"]);
 
         JsonObject listed = OkData("tables.list");
         Assert.Single(listed["tables"]!.AsArray());

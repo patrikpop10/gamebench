@@ -26,6 +26,15 @@ internal static class WatchHandlers
             .On("watch.undo", p => watch.Undo(OptionalString(p, "id")))
             .On("watch.remove", p => watch.Remove(RequireString(p, "id")))
             .On("watch.clear", _ => watch.Clear())
+            .On("watch.linkMethod", p => watch.LinkMethod(
+                id: RequireString(p, "id"),
+                assemblyName: RequireString(p, "assemblyName"),
+                assemblyPath: OptionalString(p, "assemblyPath"),
+                typeName: RequireString(p, "typeName"),
+                typeToken: RequireString(p, "typeToken"),
+                methodToken: RequireString(p, "methodToken"),
+                signature: RequireString(p, "signature")))
+            .On("watch.unlinkMethod", p => watch.UnlinkMethod(RequireString(p, "id")))
             .On("tables.list", _ => watch.ListTables())
             .On("tables.save", p => watch.SaveTable(RequireString(p, "name")))
             .On("tables.load", p => watch.LoadTable(

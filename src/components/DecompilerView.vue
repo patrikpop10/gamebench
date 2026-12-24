@@ -1,0 +1,1589 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  call,
+  type ApplyPatchResponse,
+  type CompilePreviewResponse,
+  type DecompilerAssemblyInfo,
+  type DecompilerDecompileResponse,
+  type DecompilerLoadResponse,
+  type DecompilerMethodSearchHit,
+  type DecompilerSearchResponse,
+  type DecompilerTypeDetail,
+  type DecompilerTypesResponse,
+  type DecompilerXref,
+  type DecompilerXrefsResponse,
+  type ManagedMethodInfo,
+  type ManagedTypeSummary,
+  type PatchRecord,
+  type PatchesResponse,
+  type RevertPatchResponse,
+  type WatchItem,
+  type WatchResponse,
+} from "../lib/bridge";
+import { nav } from "../lib/navigation";
+
+const pathInput = ref("");
+const openBusy = ref(false);
+const openError = ref("");
+const assemblyId = ref<string | null>(null);
+const assemblyInfo = ref<DecompilerAssemblyInfo | null>(null);
+
+const types = ref<ManagedTypeSummary[]>([]);
+const typeTotal = ref(0);
+const typeFilter = ref("");
+const typesBusy = ref(false);
+const typesError = ref("");
+
+const searchQuery = ref("");
+const searchBusy = ref(false);
+const searchError = ref("");
+const searchResult = ref<DecompilerSearchResponse | null>(null);
+
+const selectedType = ref<DecompilerTypeDetail | null>(null);
+const typeBusy = ref(false);
+const typeError = ref("");
+
+const decompiled = ref<DecompilerDecompileResponse | null>(null);
+const methodBusy = ref(false);
+const methodError = ref("");
+const selectedMethodName = ref("");
+
+const xrefs = ref<DecompilerXrefsResponse | null>(null);
+const xrefsBusy = ref(false);
+const xrefsError = ref("");
+
+// Managed edit / compile / apply state.
+const editOpen = ref(false);
+const editSource = ref("");
+const editNote = ref("");
+const preview = ref<CompilePreviewResponse | null>(null);
+const compileBusy = ref(false);
+const applyBusy = ref(false);
+const patchNotice = ref("");
+const patchError = ref("");
+const patches = ref<PatchRecord[]>([]);
+const patchesBusy = ref(false);
+const patchesError = ref("");
+const revertBusy = ref<string | null>(null);
+
+// Live watchlist linking state.
+const linkPanelOpen = ref(false);
+const watches = ref<WatchItem[]>([]);
+const watchesBusy = ref(false);
+const linkError = ref("");
+const linkNotice = ref("");
+const linkBusyId = ref<string | null>(null);
+
+const busy = computed(
+  () =>
+    openBusy.value ||
+    typesBusy.value ||
+    searchBusy.value ||
+    typeBusy.value ||
+    methodBusy.value ||
+    xrefsBusy.value ||
+    compileBusy.value ||
+    applyBusy.value ||
+    patchesBusy.value ||
+    revertBusy.value !== null,
+);
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function resetMethodAux(): void {
+  editOpen.value = false;
+  editSource.value = "";
+  editNote.value = "";
+  preview.value = null;
+  patchNotice.value = "";
+  patchError.value = "";
+  linkPanelOpen.value = false;
+  linkError.value = "";
+  linkNotice.value = "";
+}
+
+function resetAssemblyView(): void {
+  types.value = [];
+  typeTotal.value = 0;
+  typeFilter.value = "";
+  searchQuery.value = "";
+  searchResult.value = null;
+  selectedType.value = null;
+  decompiled.value = null;
+  selectedMethodName.value = "";
+  xrefs.value = null;
+  typesError.value = "";
+  searchError.value = "";
+  typeError.value = "";
+  methodError.value = "";
+  xrefsError.value = "";
+  patches.value = [];
+  patchesError.value = "";
+  resetMethodAux();
+}
+
+async function openAssembly(pathOverride?: string): Promise<void> {
+  const path = (pathOverride ?? pathInput.value).trim();
+  if (!path) {
+    openError.value = "Enter a local .dll or .exe path first.";
+    return;
+  }
+  if (pathOverride !== undefined) pathInput.value = path;
+
+  openBusy.value = true;
+  openError.value = "";
+  try {
+    if (assemblyId.value) {
+      const oldId = assemblyId.value;
+      await call("decompiler.close", { assemblyId: oldId }).catch(() => undefined);
+      assemblyId.value = null;
+      assemblyInfo.value = null;
+    }
+    const response = await call<DecompilerLoadResponse>("decompiler.load", {
+      path,
+    });
+    assemblyId.value = response.assemblyId;
+    assemblyInfo.value = response.info;
+    resetAssemblyView();
+    await loadTypes(true);
+    await loadPatches();
+  } catch (error) {
+    openError.value = errorMessage(error);
+  } finally {
+    openBusy.value = false;
+  }
+}
+
+async function consumeNavigationRequest(): Promise<void> {
+  const request = nav.decompilerRequest;
+  if (!request) return;
+  nav.decompilerRequest = null;
+  await openAssembly(request.path);
+  if (assemblyId.value) {
+    await decompileMethod(request.methodToken);
+  }
+}
+
+async function closeAssembly(): Promise<void> {
+  const id = assemblyId.value;
+  if (!id) return;
+  try {
+    await call("decompiler.close", { assemblyId: id });
+  } catch {
+    // ignore close errors
+  }
+  assemblyId.value = null;
+  assemblyInfo.value = null;
+  resetAssemblyView();
+  openError.value = "";
+}
+
+async function loadTypes(reset: boolean): Promise<void> {
+  if (!assemblyId.value) return;
+  typesBusy.value = true;
+  typesError.value = "";
+  try {
+    const response = await call<DecompilerTypesResponse>("decompiler.types", {
+      assemblyId: assemblyId.value,
+      filter: typeFilter.value.trim() || undefined,
+      offset: reset ? 0 : types.value.length,
+      limit: 200,
+    });
+    types.value = reset ? response.types : [...types.value, ...response.types];
+    typeTotal.value = response.total;
+    if (reset) {
+      selectedType.value = null;
+      decompiled.value = null;
+      xrefs.value = null;
+      resetMethodAux();
+    }
+  } catch (error) {
+    typesError.value = errorMessage(error);
+  } finally {
+    typesBusy.value = false;
+  }
+}
+
+async function runSearch(): Promise<void> {
+  if (!assemblyId.value) return;
+  const query = searchQuery.value.trim();
+  if (!query) {
+    searchResult.value = null;
+    searchError.value = "";
+    return;
+  }
+  searchBusy.value = true;
+  searchError.value = "";
+  try {
+    searchResult.value = await call<DecompilerSearchResponse>(
+      "decompiler.search",
+      { assemblyId: assemblyId.value, query, limit: 200 },
+    );
+  } catch (error) {
+    searchError.value = errorMessage(error);
+  } finally {
+    searchBusy.value = false;
+  }
+}
+
+async function selectType(typeToken: string): Promise<void> {
+  if (!assemblyId.value) return;
+  typeBusy.value = true;
+  typeError.value = "";
+  try {
+    selectedType.value = await call<DecompilerTypeDetail>(
+      "decompiler.type",
+      { assemblyId: assemblyId.value, typeToken },
+    );
+    decompiled.value = null;
+    selectedMethodName.value = "";
+    xrefs.value = null;
+    xrefsError.value = "";
+    resetMethodAux();
+  } catch (error) {
+    typeError.value = errorMessage(error);
+  } finally {
+    typeBusy.value = false;
+  }
+}
+
+async function decompileMethod(
+  methodToken: string,
+  methodName?: string,
+  preserveEditor = false,
+): Promise<void> {
+  if (!assemblyId.value) return;
+  methodBusy.value = true;
+  methodError.value = "";
+  xrefs.value = null;
+  xrefsError.value = "";
+  try {
+    decompiled.value = await call<DecompilerDecompileResponse>(
+      "decompiler.decompile",
+      { assemblyId: assemblyId.value, methodToken },
+    );
+    selectedMethodName.value = methodName ?? decompiled.value.signature;
+    if (!preserveEditor) {
+      resetMethodAux();
+      editSource.value = decompiled.value.editTemplate;
+    }
+  } catch (error) {
+    methodError.value = errorMessage(error);
+  } finally {
+    methodBusy.value = false;
+  }
+}
+
+async function selectSearchMethod(hit: DecompilerMethodSearchHit): Promise<void> {
+  await selectType(hit.typeToken);
+  await decompileMethod(hit.methodToken, hit.name);
+}
+
+async function loadXrefs(): Promise<void> {
+  if (!assemblyId.value || !decompiled.value) return;
+  xrefsBusy.value = true;
+  xrefsError.value = "";
+  try {
+    xrefs.value = await call<DecompilerXrefsResponse>("decompiler.xrefs", {
+      assemblyId: assemblyId.value,
+      token: decompiled.value.methodToken,
+    });
+  } catch (error) {
+    xrefsError.value = errorMessage(error);
+  } finally {
+    xrefsBusy.value = false;
+  }
+}
+
+async function decompileFromXref(xref: DecompilerXref): Promise<void> {
+  await decompileMethod(xref.callerMethodToken, xref.callerMethod);
+}
+
+function toggleEditor(): void {
+  if (!decompiled.value) return;
+  editOpen.value = !editOpen.value;
+  if (editOpen.value && !editSource.value.trim()) {
+    editSource.value = decompiled.value.editTemplate;
+  }
+}
+
+async function runPreview(): Promise<void> {
+  if (!assemblyId.value || !decompiled.value) return;
+  const source = editSource.value;
+  if (!source.trim()) {
+    patchError.value = "Enter a C# method declaration first.";
+    return;
+  }
+  compileBusy.value = true;
+  patchError.value = "";
+  patchNotice.value = "";
+  preview.value = null;
+  try {
+    preview.value = await call<CompilePreviewResponse>(
+      "decompiler.previewCompile",
+      {
+        assemblyId: assemblyId.value,
+        methodToken: decompiled.value.methodToken,
+        source,
+      },
+    );
+  } catch (error) {
+    patchError.value = errorMessage(error);
+  } finally {
+    compileBusy.value = false;
+  }
+}
+
+async function applyPatch(): Promise<void> {
+  if (!assemblyId.value || !decompiled.value) return;
+  const source = editSource.value;
+  if (!source.trim()) {
+    patchError.value = "Enter a C# method declaration first.";
+    return;
+  }
+  const methodToken = decompiled.value.methodToken;
+  const methodName = selectedMethodName.value;
+  applyBusy.value = true;
+  patchError.value = "";
+  patchNotice.value = "";
+  preview.value = null;
+  try {
+    const result = await call<ApplyPatchResponse>("decompiler.applyPatch", {
+      assemblyId: assemblyId.value,
+      methodToken,
+      source,
+      note: editNote.value.trim() || undefined,
+    });
+    preview.value = { success: result.success, diagnostics: result.diagnostics };
+    if (!result.success || !result.patch) {
+      patchError.value = "Patch was not applied; fix the compile diagnostics first.";
+      return;
+    }
+    const patch = result.patch;
+    await loadPatches();
+    await decompileMethod(methodToken, methodName, true);
+    editOpen.value = true;
+    if (decompiled.value) editSource.value = decompiled.value.editTemplate;
+    editNote.value = "";
+    patchNotice.value =
+      `Patched ${patch.methodSignature} (${patch.id}). Backup: ${patch.backupPath}. ` +
+      "Restart the game to load the patched DLL; already-loaded code in a running process is unchanged.";
+  } catch (error) {
+    patchError.value = errorMessage(error);
+  } finally {
+    applyBusy.value = false;
+  }
+}
+
+async function loadPatches(): Promise<void> {
+  if (!assemblyId.value) return;
+  patchesBusy.value = true;
+  patchesError.value = "";
+  try {
+    const response = await call<PatchesResponse>("decompiler.patches", {
+      assemblyId: assemblyId.value,
+    });
+    patches.value = response.patches ?? [];
+  } catch (error) {
+    patchesError.value = errorMessage(error);
+  } finally {
+    patchesBusy.value = false;
+  }
+}
+
+async function revertPatch(patch: PatchRecord): Promise<void> {
+  revertBusy.value = patch.id;
+  patchError.value = "";
+  patchNotice.value = "";
+  try {
+    const response = await call<RevertPatchResponse>(
+      "decompiler.revertPatch",
+      { patchId: patch.id },
+    );
+    await loadPatches();
+    if (decompiled.value) {
+      const token = decompiled.value.methodToken;
+      const name = selectedMethodName.value;
+      await decompileMethod(token, name, true);
+      if (decompiled.value) editSource.value = decompiled.value.editTemplate;
+      preview.value = null;
+    }
+    patchNotice.value = `Reverted patch ${patch.id}; restored ${response.assemblyPath} from backup.`;
+  } catch (error) {
+    patchError.value = errorMessage(error);
+  } finally {
+    revertBusy.value = null;
+  }
+}
+
+async function toggleLinkPanel(): Promise<void> {
+  linkPanelOpen.value = !linkPanelOpen.value;
+  if (linkPanelOpen.value) await loadWatches();
+}
+
+async function loadWatches(): Promise<void> {
+  watchesBusy.value = true;
+  linkError.value = "";
+  try {
+    const response = await call<WatchResponse>("watch.list");
+    watches.value = response.watches ?? [];
+  } catch (error) {
+    linkError.value = errorMessage(error);
+  } finally {
+    watchesBusy.value = false;
+  }
+}
+
+function isLinkedToCurrent(watch: WatchItem): boolean {
+  const link = watch.linkedMethod;
+  if (!link || !decompiled.value || !assemblyInfo.value) return false;
+  return (
+    link.methodToken === decompiled.value.methodToken &&
+    link.typeName === decompiled.value.declaringType &&
+    link.assemblyName === assemblyInfo.value.name
+  );
+}
+
+async function linkWatch(watch: WatchItem): Promise<void> {
+  if (!assemblyInfo.value || !decompiled.value) return;
+  linkBusyId.value = watch.id;
+  linkError.value = "";
+  linkNotice.value = "";
+  try {
+    const response = await call<WatchResponse>("watch.linkMethod", {
+      id: watch.id,
+      assemblyName: assemblyInfo.value.name,
+      assemblyPath: assemblyInfo.value.path,
+      typeName: decompiled.value.declaringType,
+      typeToken: decompiled.value.typeToken,
+      methodToken: decompiled.value.methodToken,
+      signature: decompiled.value.signature,
+    });
+    watches.value = response.watches ?? watches.value;
+    linkNotice.value = `Linked ${watch.address} to ${decompiled.value.signature}.`;
+  } catch (error) {
+    linkError.value = errorMessage(error);
+  } finally {
+    linkBusyId.value = null;
+  }
+}
+
+function formatMethodLabel(method: ManagedMethodInfo): string {
+  return `${method.token}  ·  ${method.signature}`;
+}
+
+onMounted(() => {
+  void consumeNavigationRequest();
+});
+
+watch(
+  () => nav.decompilerRequest?.id ?? null,
+  () => {
+    void consumeNavigationRequest();
+  },
+);
+
+onBeforeUnmount(() => {
+  if (assemblyId.value) {
+    void call("decompiler.close", { assemblyId: assemblyId.value }).catch(
+      () => undefined,
+    );
+  }
+});
+</script>
+
+<template>
+  <section class="decompiler">
+    <header class="view-intro">
+      <p class="eyebrow">M3/M4 · managed decompiler, edit &amp; patch workbench</p>
+      <h2>Managed .NET assembly explorer</h2>
+      <p class="lede">
+        Open a local .NET assembly (for example a game's
+        <code>Managed/Assembly-CSharp.dll</code>), browse types/fields/methods,
+        decompile method bodies to C-like pseudocode with IL listing, find
+        callers, then edit a method in C#, compile it with Roslyn, and apply it
+        to the DLL with backups, a patch journal, and one-click revert. Link a
+        live watched address to a method to jump between memory and code.
+      </p>
+    </header>
+
+    <article class="card assembly-card">
+      <div class="open-row">
+        <div class="grow">
+          <label class="field" for="assembly-path">Assembly path</label>
+          <input
+            id="assembly-path"
+            v-model="pathInput"
+            type="text"
+            placeholder="/path/to/game/Managed/Assembly-CSharp.dll"
+            :disabled="busy"
+            spellcheck="false"
+            @keyup.enter="openAssembly()"
+          />
+        </div>
+        <button class="primary" :disabled="busy" @click="openAssembly()">
+          {{ openBusy ? "Opening…" : "Open assembly" }}
+        </button>
+        <button
+          v-if="assemblyId"
+          class="ghost danger"
+          :disabled="busy"
+          @click="closeAssembly"
+        >
+          Close
+        </button>
+      </div>
+      <p v-if="openError" class="error">{{ openError }}</p>
+
+      <div v-if="assemblyInfo" class="assembly-info">
+        <div>
+          <span class="label">Assembly</span>
+          <span class="mono">{{ assemblyInfo.name }} {{ assemblyInfo.version }}</span>
+        </div>
+        <div>
+          <span class="label">Module</span>
+          <span class="mono">{{ assemblyInfo.moduleName }}</span>
+        </div>
+        <div>
+          <span class="label">Symbols</span>
+          <span>{{ assemblyInfo.typeCount }} types · {{ assemblyInfo.methodCount }} methods · {{ assemblyInfo.fieldCount }} fields</span>
+        </div>
+        <div>
+          <span class="label">Path</span>
+          <span class="mono path-text">{{ assemblyInfo.path }}</span>
+        </div>
+      </div>
+
+      <template v-if="assemblyId">
+        <div class="search-row">
+          <div class="grow">
+            <label class="field" for="decompiler-search">Search types / methods</label>
+            <input
+              id="decompiler-search"
+              v-model="searchQuery"
+              type="text"
+              placeholder="e.g. Player, Add, TakeDamage"
+              :disabled="busy"
+              spellcheck="false"
+              @keyup.enter="runSearch"
+            />
+          </div>
+          <button class="primary" :disabled="busy" @click="runSearch">
+            {{ searchBusy ? "Searching…" : "Search" }}
+          </button>
+          <button
+            v-if="searchResult"
+            class="ghost"
+            :disabled="busy"
+            @click="searchResult = null"
+          >
+            Clear search
+          </button>
+        </div>
+        <p v-if="searchError" class="error">{{ searchError }}</p>
+        <p v-if="searchResult" class="muted search-summary">
+          {{ searchResult.types.length }} type match{{ searchResult.types.length === 1 ? "" : "es" }}
+          · {{ searchResult.methods.length }} method match{{ searchResult.methods.length === 1 ? "" : "es" }}
+        </p>
+      </template>
+    </article>
+
+    <div v-if="assemblyId" class="workbench">
+      <article class="card browser-card">
+        <div class="card-head">
+          <h3>{{ searchResult ? "Search results" : "Types" }}</h3>
+          <button
+            v-if="!searchResult"
+            class="ghost"
+            :disabled="busy"
+            @click="loadTypes(true)"
+          >
+            Refresh
+          </button>
+        </div>
+
+        <template v-if="searchResult">
+          <div v-if="searchResult.types.length" class="result-section">
+            <h4>Types</h4>
+            <div class="item-list">
+              <button
+                v-for="type in searchResult.types"
+                :key="type.token"
+                class="list-item"
+                :class="{ active: selectedType?.token === type.token }"
+                :disabled="busy"
+                @click="selectType(type.token)"
+              >
+                <span class="item-main">{{ type.fullName }}</span>
+                <span class="item-meta">{{ type.kind }} · {{ type.methodCount }} methods</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="searchResult.methods.length" class="result-section">
+            <h4>Methods</h4>
+            <div class="item-list">
+              <button
+                v-for="hit in searchResult.methods"
+                :key="hit.methodToken"
+                class="list-item"
+                :disabled="busy"
+                @click="selectSearchMethod(hit)"
+              >
+                <span class="item-main mono">{{ hit.signature }}</span>
+                <span class="item-meta">{{ hit.typeFullName }} · {{ hit.methodToken }}</span>
+              </button>
+            </div>
+          </div>
+          <p
+            v-if="!searchResult.types.length && !searchResult.methods.length"
+            class="muted"
+          >
+            No matching types or methods.
+          </p>
+        </template>
+
+        <template v-else>
+          <div class="filter-row">
+            <input
+              v-model="typeFilter"
+              type="text"
+              placeholder="filter types…"
+              :disabled="busy"
+              spellcheck="false"
+              @keyup.enter="loadTypes(true)"
+            />
+            <button class="ghost small" :disabled="busy" @click="loadTypes(true)">
+              Filter
+            </button>
+          </div>
+          <p v-if="typesError" class="error">{{ typesError }}</p>
+          <div class="item-list types-list">
+            <button
+              v-for="type in types"
+              :key="type.token"
+              class="list-item"
+              :class="{ active: selectedType?.token === type.token }"
+              :disabled="busy"
+              @click="selectType(type.token)"
+            >
+              <span class="item-main">{{ type.fullName }}</span>
+              <span class="item-meta">
+                {{ type.kind }}<template v-if="type.baseType"> : {{ type.baseType }}</template>
+                · {{ type.methodCount }}m / {{ type.fieldCount }}f
+              </span>
+            </button>
+          </div>
+          <p v-if="!types.length && !typesBusy" class="muted">
+            No types matched.
+          </p>
+          <div v-if="types.length < typeTotal" class="actions">
+            <button class="ghost" :disabled="busy" @click="loadTypes(false)">
+              Load more ({{ typeTotal - types.length }} left)
+            </button>
+          </div>
+        </template>
+      </article>
+
+      <article class="card detail-card">
+        <p v-if="typeError" class="error">{{ typeError }}</p>
+        <template v-if="selectedType">
+          <div class="type-head">
+            <div>
+              <h3>{{ selectedType.fullName }}</h3>
+              <p class="muted type-meta">
+                {{ selectedType.kind }}<template v-if="selectedType.baseType"> : {{ selectedType.baseType }}</template>
+                · {{ selectedType.token }}
+              </p>
+            </div>
+          </div>
+
+          <div v-if="selectedType.fields.length" class="fields-box">
+            <h4>Fields</h4>
+            <div class="field-list">
+              <span
+                v-for="field in selectedType.fields"
+                :key="field.token"
+                class="mono field-chip"
+              >
+                {{ field.accessibility }} {{ field.isStatic ? "static " : "" }}{{ field.typeName }} {{ field.name }}
+              </span>
+            </div>
+          </div>
+
+          <h4>Methods ({{ selectedType.methods.length }})</h4>
+          <div class="item-list method-list">
+            <button
+              v-for="method in selectedType.methods"
+              :key="method.token"
+              class="list-item"
+              :class="{ active: decompiled?.methodToken === method.token }"
+              :disabled="busy"
+              @click="decompileMethod(method.token, method.name)"
+            >
+              <span class="item-main mono">{{ formatMethodLabel(method) }}</span>
+              <span class="item-meta">
+                {{ method.ilSize }} IL bytes<template v-if="method.isAbstract"> · abstract</template>
+              </span>
+            </button>
+          </div>
+        </template>
+        <p v-else class="muted empty">
+          Pick a type to see its fields and methods, or search for a method.
+        </p>
+      </article>
+
+      <article class="card output-card">
+        <p v-if="methodError" class="error">{{ methodError }}</p>
+        <p v-else-if="methodBusy" class="muted">Decompiling…</p>
+        <template v-else-if="decompiled">
+          <div class="output-head">
+            <div>
+              <h3>{{ selectedMethodName || decompiled.signature }}</h3>
+              <p class="muted mono">{{ decompiled.signature }} · {{ decompiled.methodToken }}</p>
+            </div>
+            <div class="output-actions">
+              <span
+                class="chip"
+                :class="decompiled.fullySupported ? 'chip-ok' : 'chip-warn'"
+              >
+                {{ decompiled.fullySupported ? "supported subset" : `${decompiled.unsupportedCount} approximated` }}
+              </span>
+              <button
+                class="ghost small"
+                :disabled="busy"
+                @click="toggleEditor"
+              >
+                {{ editOpen ? "Hide editor" : "Edit & compile" }}
+              </button>
+              <button
+                class="ghost small"
+                :disabled="busy"
+                @click="toggleLinkPanel"
+              >
+                {{ linkPanelOpen ? "Hide watch links" : "Link to watch…" }}
+              </button>
+              <button
+                class="ghost small"
+                :disabled="busy"
+                @click="loadXrefs"
+              >
+                {{ xrefsBusy ? "Finding callers…" : "Find callers" }}
+              </button>
+            </div>
+          </div>
+
+          <div class="pane">
+            <h4>C-like pseudocode</h4>
+            <pre class="code-block">{{ decompiled.source }}</pre>
+            <p v-if="!decompiled.fullySupported" class="muted hint">
+              Unsupported IL opcodes are annotated in the output. Branching/loops
+              use labels + goto rather than fully structured C#.
+            </p>
+          </div>
+
+          <div v-if="editOpen" class="pane editor-pane">
+            <h4>Edit &amp; compile C# method</h4>
+            <p class="muted hint">
+              Edit the full method declaration and body. Only this method body is
+              compiled against a generated stub of
+              <code>{{ decompiled.declaringType }}</code>, then written into the
+              DLL on disk. A backup of the original DLL is saved in the local data
+              directory before applying.
+            </p>
+            <textarea
+              v-model="editSource"
+              class="source-editor"
+              rows="14"
+              spellcheck="false"
+              :disabled="compileBusy || applyBusy"
+            ></textarea>
+            <div class="editor-row">
+              <input
+                v-model="editNote"
+                class="edit-note"
+                type="text"
+                placeholder="Optional patch note (saved in journal)"
+                spellcheck="false"
+                :disabled="compileBusy || applyBusy"
+              />
+              <button
+                class="ghost"
+                :disabled="busy || !editSource.trim()"
+                @click="runPreview"
+              >
+                {{ compileBusy ? "Compiling…" : "Preview compile" }}
+              </button>
+              <button
+                class="primary"
+                :disabled="busy || !editSource.trim()"
+                @click="applyPatch"
+              >
+                {{ applyBusy ? "Applying…" : "Apply patch to DLL" }}
+              </button>
+            </div>
+            <p v-if="patchNotice" class="ok notice">{{ patchNotice }}</p>
+            <p v-if="patchError" class="error">{{ patchError }}</p>
+            <div v-if="preview" class="compile-result">
+              <p :class="preview.success ? 'ok' : 'error'">
+                {{ preview.success ? "Compile succeeded — ready to apply." : "Compile failed." }}
+              </p>
+              <ul v-if="preview.diagnostics.length" class="diagnostic-list">
+                <li v-for="(diagnostic, index) in preview.diagnostics" :key="index">
+                  <span class="mono">{{ diagnostic.severity }} {{ diagnostic.id }}</span>
+                  <template v-if="diagnostic.line">
+                    ({{ diagnostic.line }}:{{ diagnostic.column }})
+                  </template>
+                  {{ diagnostic.message }}
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div v-if="linkPanelOpen" class="pane link-pane">
+            <div class="pane-head">
+              <h4>Link this method to a watched address</h4>
+              <button class="ghost small" :disabled="watchesBusy" @click="loadWatches">
+                {{ watchesBusy ? "Loading…" : "Refresh watchlist" }}
+              </button>
+            </div>
+            <p class="muted hint">
+              Linking stores the assembly path and metadata token on the watch
+              entry (and in saved tables), so the Watchlist tab can jump back to
+              this method.
+            </p>
+            <p v-if="linkNotice" class="ok notice">{{ linkNotice }}</p>
+            <p v-if="linkError" class="error">{{ linkError }}</p>
+            <div v-if="watches.length" class="watch-link-list">
+              <div v-for="watch in watches" :key="watch.id" class="watch-link-row">
+                <div>
+                  <span class="mono">{{ watch.address }}</span>
+                  <span class="muted"> · {{ watch.valueType }} · {{ watch.value }}</span>
+                  <span v-if="watch.notes" class="muted"> · {{ watch.notes }}</span>
+                  <div v-if="watch.linkedMethod" class="muted linked-current">
+                    linked: {{ watch.linkedMethod.signature }}
+                  </div>
+                </div>
+                <button
+                  class="small primary"
+                  :disabled="busy || linkBusyId === watch.id || isLinkedToCurrent(watch)"
+                  @click="linkWatch(watch)"
+                >
+                  {{ isLinkedToCurrent(watch) ? "Linked" : linkBusyId === watch.id ? "Linking…" : "Link" }}
+                </button>
+              </div>
+            </div>
+            <p v-else class="muted">
+              No watched addresses yet. Add one from a Memory scanner result row,
+              then refresh this list.
+            </p>
+          </div>
+
+          <p v-if="xrefsError" class="error">{{ xrefsError }}</p>
+          <div v-if="xrefs" class="pane">
+            <h4>Callers in this assembly ({{ xrefs.count }})</h4>
+            <ul v-if="xrefs.xrefs.length" class="xref-list">
+              <li v-for="(xref, index) in xrefs.xrefs" :key="index">
+                <button
+                  class="link-button mono"
+                  :disabled="busy"
+                  @click="decompileFromXref(xref)"
+                >
+                  {{ xref.callerType }} · {{ xref.signature }}
+                </button>
+                <span class="muted">
+                  at {{ xref.offset }} ({{ xref.opCode }})
+                </span>
+              </li>
+            </ul>
+            <p v-else class="muted">No callers found inside this assembly.</p>
+          </div>
+
+          <div class="pane patch-history-pane">
+            <div class="pane-head">
+              <h4>Patch history ({{ patches.length }})</h4>
+              <button class="ghost small" :disabled="busy" @click="loadPatches">
+                {{ patchesBusy ? "Loading…" : "Refresh" }}
+              </button>
+            </div>
+            <p class="muted hint">
+              Append-only local journal under <code>patches/journal.jsonl</code>.
+              Reverts restore the saved backup after checking the current file
+              hash; revert newer patches first.
+            </p>
+            <p v-if="patchesError" class="error">{{ patchesError }}</p>
+            <ul v-if="patches.length" class="patch-list">
+              <li v-for="patch in patches" :key="patch.id">
+                <div class="patch-main">
+                  <div>
+                    <span
+                      class="chip"
+                      :class="patch.active ? 'chip-warn' : 'chip-ok'"
+                    >
+                      {{ patch.active ? "active" : "reverted" }}
+                    </span>
+                    <span class="mono patch-signature">{{ patch.methodSignature }}</span>
+                  </div>
+                  <div class="muted patch-meta">
+                    {{ patch.id }} · {{ patch.appliedAtUtc }}
+                    <template v-if="patch.note"> · {{ patch.note }}</template>
+                  </div>
+                  <div class="muted mono patch-backup">{{ patch.backupPath }}</div>
+                </div>
+                <button
+                  v-if="patch.active"
+                  class="small ghost danger"
+                  :disabled="busy"
+                  @click="revertPatch(patch)"
+                >
+                  {{ revertBusy === patch.id ? "Reverting…" : "Revert" }}
+                </button>
+              </li>
+            </ul>
+            <p v-else class="muted empty">No patches recorded for this assembly.</p>
+          </div>
+
+          <div class="pane">
+            <h4>IL ({{ decompiled.instructions.length }} instructions)</h4>
+            <div class="il-wrap">
+              <table class="il-table">
+                <thead>
+                  <tr><th>Offset</th><th>OpCode</th><th>Operand</th></tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="instruction in decompiled.instructions"
+                    :key="instruction.offset"
+                  >
+                    <td class="mono">{{ instruction.offsetHex }}</td>
+                    <td class="mono">{{ instruction.opCode }}</td>
+                    <td class="mono">{{ instruction.operand }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
+        <p v-else class="muted empty">
+          Select a method to see its decompiled C-like source and IL disassembly.
+        </p>
+      </article>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.decompiler {
+  display: block;
+}
+
+.view-intro {
+  margin-bottom: 20px;
+}
+
+.view-intro h2 {
+  margin: 0 0 8px;
+  font-size: clamp(1.5rem, 2.4vw, 1.9rem);
+  letter-spacing: -0.02em;
+}
+
+.eyebrow {
+  margin: 0 0 6px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #4a62b8;
+}
+
+.lede {
+  max-width: 760px;
+  margin: 0;
+  color: #52607a;
+}
+
+.card {
+  padding: 20px 22px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.74);
+  box-shadow: 0 14px 40px rgba(30, 41, 59, 0.06);
+  backdrop-filter: blur(12px);
+}
+
+.assembly-card {
+  margin-bottom: 18px;
+}
+
+.open-row,
+.search-row,
+.filter-row,
+.output-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.search-row {
+  margin-top: 14px;
+}
+
+.grow {
+  flex: 1 1 280px;
+}
+
+.field {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 0.74rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: #75839c;
+}
+
+input,
+select {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.8);
+  color: inherit;
+  outline: none;
+  font: inherit;
+}
+
+input:focus,
+select:focus {
+  border-color: #4f6ef7;
+  box-shadow: 0 0 0 3px rgba(79, 110, 247, 0.15);
+}
+
+.filter-row input {
+  flex: 1 1 auto;
+}
+
+.filter-row {
+  margin-bottom: 10px;
+  flex-wrap: nowrap;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 8px 14px;
+  font: inherit;
+  font-weight: 600;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+button.small {
+  padding: 5px 9px;
+  font-size: 0.78rem;
+  border-radius: 7px;
+}
+
+.primary {
+  background: #4f6ef7;
+  color: #fff;
+}
+
+.primary:hover:not(:disabled) {
+  background: #3f5de8;
+}
+
+.ghost {
+  background: transparent;
+  color: inherit;
+  border-color: rgba(148, 163, 184, 0.5);
+}
+
+.ghost:hover:not(:disabled) {
+  border-color: #4f6ef7;
+}
+
+.ghost.danger {
+  color: #b42318;
+  border-color: rgba(180, 35, 24, 0.4);
+}
+
+.muted {
+  color: #62708a;
+  font-size: 0.86rem;
+}
+
+.mono {
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 0.8rem;
+}
+
+.error {
+  margin: 10px 0 0;
+  color: #b42318;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+
+.assembly-info {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 16px;
+  margin-top: 14px;
+  font-size: 0.82rem;
+}
+
+.assembly-info div {
+  min-width: 0;
+}
+
+.label {
+  display: block;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #75839c;
+}
+
+.path-text {
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+}
+
+.search-summary {
+  margin: 10px 0 0;
+}
+
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 18px;
+}
+
+.browser-card,
+.detail-card {
+  min-height: 260px;
+}
+
+.output-card {
+  grid-column: 1 / -1;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+h3 {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: -0.01em;
+}
+
+h4 {
+  margin: 14px 0 8px;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #75839c;
+}
+
+.result-section {
+  margin-bottom: 12px;
+}
+
+.item-list {
+  display: grid;
+  gap: 4px;
+  max-height: 340px;
+  overflow: auto;
+}
+
+.types-list {
+  max-height: 460px;
+}
+
+.method-list {
+  max-height: 340px;
+}
+
+.list-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-weight: 500;
+}
+
+.list-item:hover:not(:disabled) {
+  background: rgba(79, 110, 247, 0.08);
+}
+
+.list-item.active {
+  border-color: rgba(79, 110, 247, 0.45);
+  background: rgba(79, 110, 247, 0.12);
+}
+
+.item-main {
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.item-meta {
+  font-size: 0.72rem;
+  color: #75839c;
+  overflow-wrap: anywhere;
+}
+
+.type-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.type-meta {
+  margin: 4px 0 0;
+}
+
+.fields-box {
+  margin-top: 6px;
+}
+
+.field-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.field-chip {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.14);
+  font-size: 0.74rem;
+}
+
+.output-head {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.output-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chip-ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: #087e5d;
+}
+
+.chip-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #92400e;
+}
+
+.pane {
+  margin-top: 14px;
+}
+
+.code-block {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 380px;
+  overflow: auto;
+  border-radius: 10px;
+  background: #121a2d;
+  color: #dbe4ff;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.48;
+  white-space: pre;
+}
+
+.hint {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+}
+
+.il-wrap {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 10px;
+}
+
+.il-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.il-table th,
+.il-table td {
+  padding: 6px 9px;
+  text-align: left;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.il-table th {
+  position: sticky;
+  top: 0;
+  background: rgba(255, 255, 255, 0.94);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #75839c;
+}
+
+.il-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.xref-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.82rem;
+}
+
+.link-button {
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: #4f6ef7;
+  text-align: left;
+  text-decoration: underline;
+  font-weight: 500;
+}
+
+.editor-pane {
+  padding: 12px 14px;
+  border: 1px solid rgba(79, 110, 247, 0.25);
+  border-radius: 10px;
+  background: rgba(79, 110, 247, 0.05);
+}
+
+.source-editor {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 9px;
+  background: #121a2d;
+  color: #dbe4ff;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.edit-note {
+  flex: 1 1 200px;
+}
+
+.compile-result {
+  margin-top: 10px;
+  font-size: 0.84rem;
+}
+
+.diagnostic-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pane-head h4 {
+  margin-bottom: 0;
+}
+
+.link-pane {
+  padding: 12px 14px;
+  border: 1px solid rgba(79, 110, 247, 0.25);
+  border-radius: 10px;
+  background: rgba(79, 110, 247, 0.05);
+}
+
+.watch-link-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.watch-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 9px;
+  font-size: 0.82rem;
+}
+
+.linked-current {
+  margin-top: 3px;
+  font-size: 0.76rem;
+}
+
+.patch-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.patch-list li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 9px;
+}
+
+.patch-main {
+  min-width: 0;
+}
+
+.patch-signature {
+  margin-left: 6px;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.patch-meta,
+.patch-backup {
+  margin-top: 3px;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  margin: 10px 0 0;
+}
+
+@media (max-width: 860px) {
+  .workbench {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .eyebrow {
+    color: #9db0ff;
+  }
+
+  .lede,
+  .muted,
+  .field,
+  .item-meta,
+  .type-meta,
+  .hint {
+    color: #9aa8c2;
+  }
+
+  .card {
+    background: rgba(20, 27, 45, 0.72);
+    border-color: rgba(122, 140, 175, 0.25);
+    box-shadow: 0 14px 44px rgba(0, 0, 0, 0.28);
+  }
+
+  input,
+  select,
+  .field-chip,
+  .il-table th {
+    background: rgba(12, 17, 29, 0.7);
+    border-color: rgba(122, 140, 175, 0.35);
+  }
+
+  .il-table th {
+    background: rgba(16, 23, 39, 0.95);
+  }
+
+  .il-table th,
+  .il-table td {
+    border-color: rgba(122, 140, 175, 0.22);
+  }
+
+  .il-wrap {
+    border-color: rgba(122, 140, 175, 0.3);
+  }
+
+  .ghost {
+    border-color: rgba(122, 140, 175, 0.4);
+  }
+
+  .ghost.danger {
+    color: #fca5a5;
+    border-color: rgba(252, 165, 165, 0.4);
+  }
+
+  .chip-ok {
+    color: #6ee7b7;
+  }
+
+  .chip-warn {
+    color: #fcd34d;
+  }
+
+  .error {
+    color: #fca5a5;
+  }
+
+  .link-button {
+    color: #9db0ff;
+  }
+}
+</style>

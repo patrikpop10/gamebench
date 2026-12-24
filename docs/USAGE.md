@@ -1,9 +1,10 @@
 # GameBench — How to use
 
-This repo currently contains the **M0 desktop shell + M1 memory scanner core**: a Tauri 2 + Vue 3 UI talking to a
-C# backend through the reusable [`../tauri-csharp-bridge`](../tauri-csharp-bridge/README.md) project, plus an
-Anvil-based scanner engine (`GameBench.Engine`). The decompiler/patch milestones are parked behind the design
-contract in [`SPEC.md`](SPEC.md).
+This repo currently contains the **M0 desktop shell + M1 memory scanner + M2 watch/snapshots/pointers + M3
+managed decompiler + M4 managed edit/compile/apply and method links**: a Tauri 2 + Vue 3 UI talking to a C#
+backend through the reusable [`../tauri-csharp-bridge`](../tauri-csharp-bridge/README.md) project, plus an
+Anvil-based scanner engine (`GameBench.Engine`) and Roslyn + Mono.Cecil compiler/patcher (`GameBench.Compiler`).
+Native (M5+) milestones remain parked behind the design contract in [`SPEC.md`](SPEC.md).
 
 ## 1. Prerequisites
 
@@ -35,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.2.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.4.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -113,7 +114,8 @@ Click **Watch** on any result row to add that address to the watchlist (numeric 
 - **Saved tables**: type a name and `Save table` writes a JSON file to
   `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}/tables/`; **Load** restores entries (and tries to read
   current values; optional PID override field for a restarted process) and **Delete** removes the file. Saves are
-  atomic (temp file + rename).
+  atomic (temp file + rename). A watch item linked to a decompiled method saves its assembly path/metadata tokens
+  too; linked entries show **Open in Decompiler** and **Unlink** buttons in the watch table.
 
 ### 4.2 Pointer scan
 
@@ -142,20 +144,24 @@ and watch editing require numeric value types (`U8/I8/U16/I16/U32/I32/U64/I64/F3
 
 | Goal | File |
 |---|---|
-| UI / demo panels | `src/App.vue`, `src/components/ScannerView.vue`, `src/components/WatchlistView.vue`, `src/style.css` |
-| Frontend bridge helpers/types | `src/lib/bridge.ts` |
-| Add/change backend handlers | `src-dotnet/GameBench.Backend/BackendHandlers.cs`, `ScannerHandlers.cs`, `WatchHandlers.cs` |
+| UI / demo panels | `src/App.vue`, `src/components/ScannerView.vue`, `src/components/WatchlistView.vue`, `src/components/DecompilerView.vue`, `src/style.css` |
+| Frontend bridge helpers/types + tab navigation | `src/lib/bridge.ts`, `src/lib/navigation.ts` |
+| Add/change backend handlers | `src-dotnet/GameBench.Backend/BackendHandlers.cs`, `ScannerHandlers.cs`, `WatchHandlers.cs`, `DecompilerHandlers.cs` |
 | Scanner service (sessions/ops/progress/page/pointer/snapshots) | `src-dotnet/GameBench.Backend/ScannerService.cs` |
 | Watchlist service (edit/undo/freeze/tables) | `src-dotnet/GameBench.Backend/WatchService.cs`, `StoragePaths.cs` |
+| Decompiler service (loaded assemblies + JSON) | `src-dotnet/GameBench.Backend/DecompilerService.cs` |
+| Patch service (compile preview, apply, backup/journal, revert) | `src-dotnet/GameBench.Backend/PatchService.cs` |
 | Process session (maps + libc read/write) | `src-dotnet/GameBench.Engine/ProcessSession.cs` |
 | Scan engine (SIMD search, worker rings, refine) | `src-dotnet/GameBench.Engine/ScanEngine.cs`, `ScanModels.cs` |
 | Value parsing/formatting | `src-dotnet/GameBench.Engine/ValueCodec.cs` |
 | Snapshot GBS1 store + diff | `src-dotnet/GameBench.Engine/SnapshotStore.cs` |
 | Pointer chain search | `src-dotnet/GameBench.Engine/PointerScanner.cs` |
+| Managed metadata/IL reader + decompiler | `src-dotnet/GameBench.Engine/ManagedAssembly.cs`, `IlDecoder.cs`, `CSharpDecompiler.cs`, `TypeNameProvider.cs`, `ManagedModels.cs` |
+| Roslyn stub compiler + Mono.Cecil method-body patcher | `src-dotnet/GameBench.Compiler/CSharpMethodCompiler.cs`, `MethodBodyPatcher.cs`, `CompileModels.cs` |
 | Native entry points (`Invoke`/`Free`/`RegisterEmit`) | `src-dotnet/GameBench.Backend/BridgeEntry.cs` |
 | Tauri command + dotnet-dir resolution + event forwarding | `src-tauri/src/lib.rs` |
 | Tauri config (dev/build commands, window, resources) | `src-tauri/tauri.conf.json` |
-| Controlled test target | `tests/GameBench.ScanFixture/Program.cs` |
+| Controlled process/decompiler fixtures | `tests/GameBench.ScanFixture/Program.cs`, `tests/GameBench.DecompilerFixture/Player.cs` |
 | Engine/backend tests | `tests/GameBench.Engine.Tests/`, `tests/GameBench.Backend.Tests/` |
 | Reusable bridge internals | `../tauri-csharp-bridge/` (own repo, own docs/usage) |
 
@@ -222,7 +228,7 @@ threading notes, and packaging guidance.
 
 ```bash
 dotnet build GameBench.slnx                    # engine + backend + tests
-dotnet test GameBench.slnx                     # scanner engine + handler tests (real child fixture)
+dotnet test GameBench.slnx                     # 20 engine + 12 backend tests (child process, compiled C# corpus, patch/revert)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -286,8 +292,84 @@ the folder next to the executable first, then the bundled resource directory, th
 - **Pointer scan returns nothing** — only 8-byte aligned exact pointers in writable readable regions are searched;
   raise depth, check the target address, and remember pointers inside non-writable/module mappings are not
   sources.
+- **Decompiler cannot open a file** — enter the path to a managed `.dll`/`.exe` (not a directory); native-only
+  binaries/IL2CPP executables have no CLI metadata and are rejected. Release build's game assemblies usually live
+  under a `Managed/` folder (e.g. `.../GameName_Data/Managed/Assembly-CSharp.dll` for Unity Mono); readable
+  permissions only.
+- **Decompiled output has `// unsupported` comments or `goto IL_xxxx;`** — expected for the M3 subset: branch/loop
+  structure is labels+goto, and array/string-interpolation/rare IL opcodes are approximated and annotated.
+  Metadata/signatures come from the in-box metadata reader; IL listing shows the exact decoded instructions.
+- **Find callers returns none for cross-assembly calls** — xrefs are intra-assembly MethodDef-token matches in M3
+  (calls to other assemblies/MemberRefs not resolved back to this definition).
+- **Edit & compile says editing is unsupported / stub errors** — M4 only edits non-generic methods on non-generic
+  class/struct types without abstract/interface members; `ref struct`, nested types, delegates/interfaces/enums and
+  `calli`/function-pointer IL are refused or annotated. Compiler diagnostics are mapped back to the edited snippet
+  lines (stub lines filtered). If a game type references another game assembly, extra references can be added via
+  the compiler API; the UI currently compiles against the target DLL's folder + .NET runtime assemblies.
+- **Apply patch fails with a write error** — the DLL may be read-only or owned by another user/package; make it
+  writable first. Patching writes an atomic temp file + rename in the same directory and saves a backup under
+  `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}/patches/backups/`; the journal is
+  `patches/journal.jsonl`.
+- **Revert refuses with “modified after this patch”** — stack rule: revert newer patches first (the check compares
+  the current DLL SHA-256 with the patch's recorded patched hash). Revert also checks the backup hash before
+  overwriting the DLL. Corrupt/non-JSON journal lines are skipped when listing patches.
+- **Patch had no visible in-game effect** — the game process already loaded the original DLL into memory; restart
+  it so the patched DLL is loaded. Hot-load/injection is a later milestone. Strongly-named/signed game assemblies
+  may reject a modified file in strict runtimes; this is not handled yet.
+- **Edit template shows `goto IL_xxxx` or `// unsupported`** — the pre-filled template derives from the M3
+  decompiler subset; for methods with approximated IL, replace the body with valid C# and use **Preview compile**
+  before applying. Local variables in decompiled output are `v0…`; rename them in the edit snippet as needed.
 
-## 8. Project status
+## 8. Use the Decompiler, edit & patch workbench (M3/M4)
+
+1. Switch to **Decompiler** in the top tabs.
+2. Enter a local managed `.dll`/`.exe` path (for Unity Mono games, the `Managed/Assembly-CSharp.dll` in the game's
+   data folder; dev/test fixture: `tests/GameBench.DecompilerFixture/bin/Debug/net11.0/GameBench.DecompilerFixture.dll`)
+   and press **Open assembly**. The card shows assembly name/version/module, type/method/field counts, full path.
+3. Browse **Types** (filterable/paginated) or use **Search** to match type names and method names across the
+   assembly. Clicking a type loads its fields and method list; clicking a method decompiles it.
+4. Method view shows:
+   - **C-like pseudocode** block (`supported subset` vs `N approximated` chip; unsupported IL annotated),
+   - **Find callers** (xrefs within this assembly; click a caller to jump/decompile it),
+   - **IL** table (offset `IL_xxxx`, opcode, resolved operand: branch label, string literal, type/method/field name,
+     numeric value/switch targets).
+5. `Close` disposes the loaded assembly mapping. Analysis maps files read-only; no game process is required.
+6. **Edit & compile**: click **Edit & compile** on a method. The editor is pre-filled with a full C# method
+   declaration (`editTemplate`): the decompiled body for supported methods, or a `throw new
+   NotImplementedException();` skeleton for approximated methods. Edit the method and press **Preview compile**
+   to see Roslyn diagnostics mapped to your snippet lines (stub lines hidden), then **Apply patch to DLL** with an
+   optional note. Only that method body is recompiled against a generated stub of the declaring type and patched
+   into the DLL; other methods/types are untouched.
+7. **Backups, journal, revert**: before writing, the original DLL is copied to
+   `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}/patches/backups/<patchId>-<dll>`. The patched DLL is written
+   atomically (temp file + rename in the DLL folder), then a JSONL record is appended to
+   `.../patches/journal.jsonl` with patch id, timestamp, assembly path, type/method token + signature, backup path,
+   original/patched SHA-256, and note. **Patch history** lists records for the open assembly (`active`/`reverted`)
+   and **Revert** restores the backup after verifying both the backup hash and that the current DLL still matches
+   the patch's patched hash (revert newer patches first). Mapped assemblies reload automatically; **restart the
+   game** for a running process to pick up the patched file.
+8. **Decompiled ↔ live memory links**: click **Link to watch…** in a method view, pick a watched address, and
+   press **Link** (`watch.linkMethod`). The watch item stores `{assemblyName, assemblyPath, typeName, typeToken,
+   methodToken, signature}` (also persisted in saved tables). In **Watchlist**, a linked row shows its signature and
+   **Open in Decompiler** (switches tabs, opens the assembly path, and decompiles the method) plus **Unlink**.
+   You can also create watch items from a running process first, then link them here.
+
+Implementation notes/honesty: the assembly file is mapped via Anvil `MemoryMap`; IL decoding uses Anvil `BinReader`
+(226 opcodes from `System.Reflection.Emit.OpCodes`, full operand handling incl. varints/LE floats/switch tables);
+metadata tables/signatures are parsed through `System.Reflection.Metadata` (in-box) rather than hand-rolled
+ECMA-335 tables. The decompiler handles stack/expression lifting for args/locals/fields/calls/arithmetic/
+comparisons/conversions/strings/newobj; branches/loops become `goto IL_xxxx` + labels, missing opcodes marked;
+no PDB local names (locals shown as `v0…`), no asynchronous/iterator state-machine recovery, no persistent analysis
+cache yet. Roslyn compilation runs in-process in the backend (`Microsoft.CodeAnalysis.CSharp`); patching uses
+Mono.Cecil (`MethodBodyPatcher`) to copy the compiled method body and remap types/fields/methods/params/locals/
+branches/handlers. Editable scope is limited to non-generic methods on non-generic class/struct types without
+abstract/interface members; compiler-generated `<…>k__BackingField` fields are skipped in stubs (properties are not
+yet synthesized, so prefer editing methods that reference fields/other methods explicitly). The journal stores
+backup pointers + hashes (the backup file holds the original bytes); a crash between DLL rename and journal append
+leaves an orphan backup and an unjournaled patched DLL (atomic rename prevents torn files, not that window).
+Malformed/truncated/non-managed files return errors without crashing (fuzz tested).
+
+## 9. Project status
 
 - **M0 bridge + Vue shell: done** (reusable bridge lives in `../tauri-csharp-bridge/`).
 - **M1 memory scanner core: done** — `ProcessSession` (`/proc` discovery/maps + `process_vm_readv/writev` via
@@ -304,9 +386,26 @@ the folder next to the executable first, then the bundled resource directory, th
   level index + `NativePool` chunk buffers), handlers (`watch.*`, `tables.*`, `scanner.pointerScan`,
   `scanner.snapshot.*`), `WatchlistView.vue` tab + Scanner pointer/snapshot cards, fixture pointer chain, 14
   engine + 7 backend tests = 21.
+- **M3 managed decompiler workbench: done** — `ManagedAssembly` (Anvil `MemoryMap` + read-only PE/ECMA-335
+  metadata via in-box metadata reader; type/field/method enumeration, signatures + parameter names, search),
+  `IlDecoder` (Anvil `BinReader`, 226 opcodes, full operand forms + relative branch/switch targets), operand
+  resolution (strings/method/field/type tokens), `CSharpDecompiler` subset (stack lifting to statements, calls,
+  fields, arithmetic/comparisons/conversions, labels/goto control flow, unsupported annotations), `FindXrefs`
+  intra-assembly callers, `DecompilerService`/`DecompilerHandlers` (`decompiler.load/types/search/type/decompile/
+  xrefs/close`), `DecompilerView.vue` tab, compiled `GameBench.DecompilerFixture` corpus + malformed fuzz tests;
+  20 engine + 9 backend tests = 29.
 - **Release pipeline: done (workflow)** — `.github/workflows/release.yml` on `v*` tags runs tests, builds the
   Tauri release binary + C# backend, packages `gamebench-<version>-linux-x64.tar.gz` + `checksums.txt`,
   publishes the GitHub Release, and verifies `scripts/install.sh` through raw curl/wget one-liners
   (`--downloader curl` / `--downloader wget`), latest resolution, and `--uninstall`. Tag version must match
   `src-tauri/Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`.
-- **Next (M3)**: managed .NET metadata/IL reader + C# decompiler workbench (see [`SPEC.md`](SPEC.md) §5.1/M3).
+- **M4 managed edit/compile/apply + linking: done** — `GameBench.Compiler` (Roslyn `CSharpMethodCompiler` against
+  generated type stub, mapped diagnostics, signature validation; Mono.Cecil `MethodBodyPatcher` with operand/
+  symbol remapping), `PatchService` + `DecompilerHandlers` (`decompiler.previewCompile/applyPatch/patches/
+  revertPatch`), atomic DLL replace + backup copies + append-only JSONL journal + guarded revert, watch ↔ method
+  links (`watch.linkMethod/unlinkMethod`, persisted in tables, `navigation.ts` Watchlist → Decompiler jump),
+  Decompiler editor/diagnostics/patch-history/watch-link UI, 2 new backend patch tests + link assertions
+  (20 engine + 12 backend = 32 tests, incl. executing patched fixture method in a collectible load context and
+  hash-checked revert).
+- **Next (M5/M6)**: native ELF decompiler-lite and native live patch/debug/module milestones; managed hot-load
+  and richer property/generic editing can follow later.

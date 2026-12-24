@@ -110,6 +110,15 @@ export interface ScannerProgressEvent {
   hitCount: number;
 }
 
+export interface LinkedMethod {
+  assemblyName: string;
+  assemblyPath: string;
+  typeName: string;
+  typeToken: string;
+  methodToken: string;
+  signature: string;
+}
+
 export interface WatchItem {
   id: string;
   pid: number;
@@ -120,6 +129,7 @@ export interface WatchItem {
   frozenValue: string | null;
   notes: string;
   error: string | null;
+  linkedMethod?: LinkedMethod | null;
 }
 
 export interface WatchResponse {
@@ -200,4 +210,174 @@ export interface PointerScanResponse {
   scannedBytes: number;
   elapsedMs: number;
   chains: PointerChainJson[];
+}
+
+export interface DecompilerAssemblyInfo {
+  path: string;
+  name: string;
+  version: string;
+  moduleName: string;
+  typeCount: number;
+  methodCount: number;
+  fieldCount: number;
+  entryPointToken: string;
+}
+
+export interface DecompilerLoadResponse {
+  assemblyId: string;
+  info: DecompilerAssemblyInfo;
+}
+
+export interface ManagedTypeSummary {
+  token: string;
+  namespace: string;
+  name: string;
+  fullName: string;
+  kind: string;
+  baseType: string;
+  methodCount: number;
+  fieldCount: number;
+  isNested: boolean;
+}
+
+export interface ManagedFieldInfo {
+  token: string;
+  name: string;
+  typeName: string;
+  accessibility: string;
+  isStatic: boolean;
+  isLiteral: boolean;
+}
+
+export interface ManagedMethodInfo {
+  token: string;
+  name: string;
+  signature: string;
+  returnType: string;
+  accessibility: string;
+  isStatic: boolean;
+  isAbstract: boolean;
+  isVirtual: boolean;
+  isConstructor: boolean;
+  isGeneric: boolean;
+  ilSize: number;
+  parameterTypes: string[];
+  parameterNames: string[];
+}
+
+export interface DecompilerTypeDetail {
+  token: string;
+  namespace: string;
+  name: string;
+  fullName: string;
+  kind: string;
+  baseType: string;
+  fields: ManagedFieldInfo[];
+  methods: ManagedMethodInfo[];
+}
+
+export interface DecompilerTypesResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  types: ManagedTypeSummary[];
+}
+
+export interface DecompilerMethodSearchHit {
+  typeToken: string;
+  typeFullName: string;
+  methodToken: string;
+  name: string;
+  signature: string;
+}
+
+export interface DecompilerSearchResponse {
+  types: ManagedTypeSummary[];
+  methods: DecompilerMethodSearchHit[];
+}
+
+export interface DecompilerInstruction {
+  offset: number;
+  offsetHex: string;
+  opCode: string;
+  operand: string;
+}
+
+export interface DecompilerDecompileResponse {
+  methodToken: string;
+  typeToken: string;
+  declaringType: string;
+  signature: string;
+  source: string;
+  editTemplate: string;
+  fullySupported: boolean;
+  unsupportedCount: number;
+  localCount: number;
+  localTypes: string[];
+  instructions: DecompilerInstruction[];
+}
+
+export interface DecompilerXref {
+  callerTypeToken: string;
+  callerType: string;
+  callerMethodToken: string;
+  callerMethod: string;
+  signature: string;
+  offset: number;
+  opCode: string;
+}
+
+export interface DecompilerXrefsResponse {
+  token: string;
+  count: number;
+  xrefs: DecompilerXref[];
+}
+
+export interface CompileDiagnostic {
+  severity: string;
+  id: string;
+  message: string;
+  line: number;
+  column: number;
+}
+
+export interface CompilePreviewResponse {
+  success: boolean;
+  diagnostics: CompileDiagnostic[];
+}
+
+export interface PatchRecord {
+  id: string;
+  active: boolean;
+  appliedAtUtc: string;
+  revertedAtUtc: string | null;
+  assemblyPath: string;
+  typeName: string;
+  methodToken: string;
+  methodSignature: string;
+  backupPath: string;
+  originalSha256: string;
+  patchedSha256: string;
+  note: string;
+}
+
+export interface ApplyPatchResponse {
+  success: boolean;
+  diagnostics: CompileDiagnostic[];
+  patch?: PatchRecord;
+  reloaded?: boolean;
+  restartRequired?: boolean;
+}
+
+export interface PatchesResponse {
+  patches: PatchRecord[];
+}
+
+export interface RevertPatchResponse {
+  reverted: boolean;
+  patchId: string;
+  assemblyPath: string;
+  backupPath: string;
+  restoredSha256: string;
+  reloadedAssemblyIds: string[];
 }
