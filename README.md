@@ -49,13 +49,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.4.4`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.5.0`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.4.4 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.5.0 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -148,6 +148,7 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 | `scanner.attach` | open `/proc/<pid>/maps`; return region/size summary |
 | `scanner.scan` | start a scan (`pid`, `valueType`, `value`, `maxResults`, `operationId?`, `scope?` = `WritableOnly`/`AllReadable`) |
 | `scanner.refine` | refine a session (`sessionId`, `compare`, optional `value` for exact) |
+| `scanner.multiScan` | run several candidate encodings in one operation (`pid`, `candidates: [{label,valueType,value}]`, `scope?`, `maxResults?`, `operationId?`); returns labeled groups with independent sessionIds |
 | `scanner.refreshValues` | re-read live numeric values for all hits, update baselines, report `changedCount`/`unreadableCount` |
 | `scanner.undoRefine` | restore the hit list/baseline from the previous refine step (up to 20 steps per session) |
 | `scanner.page` | page through stored session hits (`sessionId`, `offset`, `limit`) |
@@ -181,16 +182,20 @@ snapshots are binary `GBS1` files with CRC32 validation under `.../snapshots/` (
 Snapshots/diff require a numeric scan session and read the live value of each hit at save time. Pointer scan checks
 8-byte aligned words in writable readable regions (depth 1–8, maxResults ≤ 500, cancellable; progress kind `pointer`).
 
-**M2.1 scanner usability (v0.4.1/v0.4.4):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
+**M2.1 scanner usability (v0.4.1/v0.5.0):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
 values; `AllReadable` for read-only strings/patterns) and every hit carries a `region` label from `/proc/<pid>/maps`.
 `scanner.refreshValues` re-reads live values for numeric hits, updates their stored baseline, and reports
 `changedCount`/`unreadableCount`; the UI highlights changed rows and feeds directly into a Changed/Increased/Decreased
 refine. `scanner.refine` records up to 20 history steps and `scanner.undoRefine` restores the previous hit list/baseline
 and exact value. The UI adds quick refine buttons (Changed/Unchanged/Increased/Decreased), exact-value prefilling, and
-step-by-step guidance. **Percent helper + range scans (v0.4.4):** numeric scans accept `min..max` inclusive ranges
-(e.g. `0.365..0.375`, `36..38`) and percent syntax (`37%` → int `37` or float `0.37`); the UI suggests one-click
-`int`, `float range`, `double range` and `int×100` scans for a displayed percentage so rounded displays and 0..1 float
-storage are easy to find. `Max hits` defaults to 50,000 (cap 100,000); responses expose `maxResults`/`initialTruncated`,
+step-by-step guidance. **Smart scan (multi-type) + percent/range scans:** numeric scans accept `min..max` inclusive ranges
+(e.g. `0.365..0.375`, `36..38`) and percent syntax (`37%` → int `37` or float `0.37`). **Smart scan** enters the
+displayed value once (e.g. `35` or `37%`) and scans all plausible encodings at once — raw int/float/double plus
+percentage int/float-range/double-range/scaled-int — returning candidate groups. **Refresh values** refreshes every
+group and highlights those with changed counts; quick refine buttons (`Changed`, `Increased`, …) apply across all
+groups, so the real storage type/representation reveals itself without guessing. Focused group cards switch the
+results table, watch/pointer/snapshot actions, and full per-group refine/undo; a percentage helper also still offers
+one-click single-candidate scans. `Max hits` defaults to 50,000 (cap 100,000); responses expose `maxResults`/`initialTruncated`,
 and the results panel warns prominently when the initial scan was capped (the usual reason an Increase/Changed refine
 returns 0 for a common value like gold=35) with a one-click path to undo, raise the cap, and re-scan. Zero-result
 refines show a checklist (truncated candidate list, wrong launcher process, wrong numeric type, reloaded save).
@@ -205,7 +210,7 @@ memory.
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 22 engine tests + 16 backend handler tests = 38
+dotnet test GameBench.slnx             # 22 engine tests + 17 backend handler tests = 39
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh

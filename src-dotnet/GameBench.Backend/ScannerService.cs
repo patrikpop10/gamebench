@@ -6,6 +6,8 @@ using TauriCSharpBridge;
 
 namespace GameBench.Backend;
 
+internal sealed record SmartScanCandidate(string Label, ScanValueType ValueType, string Value);
+
 internal sealed class ScannerService
 {
     private const int PreviewLimit = 500;
@@ -192,6 +194,97 @@ internal sealed class ScannerService
         finally
         {
             EndOperation(opId, cts);
+        }
+    }
+
+    public JsonObject MultiScan(
+        int pid,
+        IReadOnlyList<SmartScanCandidate> candidates,
+        int maxResults,
+        string? operationId,
+        ScanScope scope = ScanScope.AllReadable)
+    {
+        if (candidates.Count == 0)
+            throw new BridgeException("Provide at least one scan candidate.");
+        if (candidates.Count > 16)
+            throw new BridgeException("Too many scan candidates (max 16).");
+
+        string opId = CreateOperation(operationId, out CancellationTokenSource cts);
+        var totalStopwatch = Stopwatch.StartNew();
+        var createdSessions = new List<string>(candidates.Count);
+        var groups = new JsonArray();
+
+        try
+        {
+            ProcessSession session = ProcessSession.Open(pid);
+            foreach (SmartScanCandidate candidate in candidates)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                string sessionId = Guid.NewGuid().ToString("N");
+                var stopwatch = Stopwatch.StartNew();
+                ScanSessionState state;
+                try
+                {
+                    state = _engine.StartScan(
+                        session,
+                        sessionId,
+                        candidate.ValueType,
+                        candidate.Value,
+                        maxResults,
+                        progress => EmitProgress("smart", opId, sessionId, progress, candidate.Label),
+                        cts.Token,
+                        scope);
+                }
+                catch (ArgumentException ex)
+                {
+                    throw new BridgeException($"Invalid candidate '{candidate.Label}' ({candidate.ValueType} {candidate.Value}): {ex.Message}");
+                }
+
+                stopwatch.Stop();
+                lock (_gate)
+                {
+                    _sessions[sessionId] = state;
+                }
+                createdSessions.Add(sessionId);
+
+                JsonObject group = BuildScanResponse(state, opId, stopwatch.Elapsed);
+                group["label"] = candidate.Label;
+                groups.Add(group);
+            }
+
+            totalStopwatch.Stop();
+            return new JsonObject
+            {
+                ["operationId"] = opId,
+                ["pid"] = pid,
+                ["elapsedMs"] = Math.Round(totalStopwatch.Elapsed.TotalMilliseconds, 2),
+                ["groups"] = groups,
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            ReleaseSessions(createdSessions);
+            throw new BridgeException("Scan canceled.");
+        }
+        catch
+        {
+            ReleaseSessions(createdSessions);
+            throw;
+        }
+        finally
+        {
+            EndOperation(opId, cts);
+        }
+    }
+
+    private void ReleaseSessions(IReadOnlyList<string> sessionIds)
+    {
+        if (sessionIds.Count == 0)
+            return;
+        lock (_gate)
+        {
+            foreach (string sessionId in sessionIds)
+                _sessions.Remove(sessionId);
         }
     }
 
@@ -658,9 +751,14 @@ internal sealed class ScannerService
         cts.Dispose();
     }
 
-    private static void EmitProgress(string kind, string operationId, string sessionId, ScanProgress progress)
+    private static void EmitProgress(
+        string kind,
+        string operationId,
+        string sessionId,
+        ScanProgress progress,
+        string? label = null)
     {
-        BridgeRuntime.Emit("scanner.progress", new JsonObject
+        var payload = new JsonObject
         {
             ["kind"] = kind,
             ["operationId"] = operationId,
@@ -668,7 +766,10 @@ internal sealed class ScannerService
             ["workDone"] = progress.WorkDone,
             ["workTotal"] = progress.WorkTotal,
             ["hitCount"] = progress.HitCount,
-        });
+        };
+        if (!string.IsNullOrEmpty(label))
+            payload["label"] = label;
+        BridgeRuntime.Emit("scanner.progress", payload);
     }
 
     private static JsonObject BuildScanResponse(ScanSessionState state, string operationId, TimeSpan elapsed)

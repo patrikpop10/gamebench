@@ -115,12 +115,13 @@ export interface ScannerPageResponse {
 }
 
 export interface ScannerProgressEvent {
-  kind: "scan" | "refine" | "refresh" | "pointer";
+  kind: "scan" | "refine" | "refresh" | "smart" | "pointer";
   operationId: string;
   sessionId: string;
   workDone: number;
   workTotal: number;
   hitCount: number;
+  label?: string;
 }
 
 export interface LinkedMethod {
@@ -393,4 +394,21 @@ export interface RevertPatchResponse {
   backupPath: string;
   restoredSha256: string;
   reloadedAssemblyIds: string[];
+}
+
+export interface ScannerMultiScanCandidate {
+  label: string;
+  valueType: ScannerValueType;
+  value: string;
+}
+
+export interface ScannerScanGroup extends ScannerScanResponse {
+  label: string;
+}
+
+export interface ScannerMultiScanResponse {
+  operationId: string;
+  pid: number;
+  elapsedMs: number;
+  groups: ScannerScanGroup[];
 }

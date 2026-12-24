@@ -6,10 +6,13 @@ import {
   type PointerScanResponse,
   type ScannerCompare,
   type ScannerHit,
+  type ScannerMultiScanCandidate,
+  type ScannerMultiScanResponse,
   type ScannerPageResponse,
   type ScannerProcess,
   type ScannerProcessSummary,
   type ScannerProgressEvent,
+  type ScannerScanGroup,
   type ScannerScanResponse,
   type ScannerScanScope,
   type ScannerValueType,
@@ -56,6 +59,7 @@ const valueText = ref("");
 const maxResults = ref(50000);
 const scanScope = ref<ScannerScanScope>("WritableOnly");
 const scanBusy = ref(false);
+const smartScanBusy = ref(false);
 const refineBusy = ref(false);
 const refreshBusy = ref(false);
 const undoBusy = ref(false);
@@ -77,6 +81,11 @@ const pageBusy = ref(false);
 const compare = ref<ScannerCompare>("Changed");
 const exactValue = ref("");
 const changedAddresses = ref<Record<string, boolean>>({});
+interface SmartGroup extends ScannerScanGroup {
+  changedAddresses?: Record<string, boolean>;
+}
+const smartGroups = ref<SmartGroup[]>([]);
+const activeSmartIndex = ref(-1);
 const scanPid = ref<number | null>(null);
 const scanValueType = ref<ScannerValueType>("U32");
 const watchNotice = ref("");
@@ -168,6 +177,7 @@ const scannedProcess = computed(
 const busy = computed(
   () =>
     scanBusy.value ||
+    smartScanBusy.value ||
     refineBusy.value ||
     refreshBusy.value ||
     undoBusy.value ||
@@ -195,28 +205,59 @@ const isNumericSession = computed(() =>
   NUMERIC_TYPES.includes(scanValueType.value),
 );
 
-const canRefresh = computed(
-  () =>
-    sessionId.value !== null &&
-    hitCount.value > 0 &&
-    isNumericSession.value &&
-    !busy.value,
+const isNumericInputType = computed(() =>
+  NUMERIC_TYPES.includes(valueType.value),
 );
 
-const canUndoRefine = computed(
-  () =>
-    sessionId.value !== null &&
-    historyDepth.value > 0 &&
-    !busy.value,
+const activeSmartGroup = computed(
+  () => smartGroups.value[activeSmartIndex.value] ?? null,
 );
 
-const canQuickRefine = computed(
+const smartAllEmpty = computed(
   () =>
+    smartGroups.value.length > 0 &&
+    smartGroups.value.every(
+      (group) => group.hitCount === 0 && (group.historyDepth ?? 0) === 0,
+    ),
+);
+
+const canRefresh = computed(() => {
+  if (busy.value) return false;
+  if (smartGroups.value.length > 0) {
+    return smartGroups.value.some(
+      (group) =>
+        group.hitCount > 0 && NUMERIC_TYPES.includes(group.valueType as ScannerValueType),
+    );
+  }
+  return (
     sessionId.value !== null &&
     hitCount.value > 0 &&
-    isNumericSession.value &&
-    !busy.value,
-);
+    isNumericSession.value
+  );
+});
+
+const canUndoRefine = computed(() => {
+  if (busy.value) return false;
+  if (smartGroups.value.length > 0) {
+    return smartGroups.value.some((group) => (group.historyDepth ?? 0) > 0);
+  }
+  return sessionId.value !== null && historyDepth.value > 0;
+});
+
+const canQuickRefine = computed(() => {
+  if (busy.value) return false;
+  if (smartGroups.value.length > 0) {
+    return smartGroups.value.some(
+      (group) =>
+        group.hitCount > 0 && NUMERIC_TYPES.includes(group.valueType as ScannerValueType),
+    );
+  }
+  return (
+    sessionId.value !== null &&
+    hitCount.value > 0 &&
+    isNumericSession.value
+  );
+});
 
 const canSaveSnapshot = computed(
   () =>
@@ -327,10 +368,127 @@ const percentSuggestions = computed<PercentSuggestion[]>(() => {
   return suggestions;
 });
 
+interface SmartCandidate {
+  label: string;
+  type: ScannerValueType;
+  value: string;
+  title: string;
+}
+
+const smartCandidates = computed<SmartCandidate[]>(() => {
+  if (!NUMERIC_TYPES.includes(valueType.value)) return [];
+  const raw = valueText.value.trim();
+  if (!raw || raw.includes("..")) return [];
+  const hasPercent = raw.endsWith("%");
+  const numberText = hasPercent ? raw.slice(0, -1).trim() : raw;
+  if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(numberText)) return [];
+  const parsed = Number(numberText);
+  if (!Number.isFinite(parsed)) return [];
+
+  const candidates = new Map<string, SmartCandidate>();
+  const add = (candidate: SmartCandidate): void => {
+    const key = `${candidate.type}|${candidate.value}`;
+    if (!candidates.has(key)) candidates.set(key, candidate);
+  };
+
+  if (!hasPercent) {
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 4294967295) {
+      add({
+        label: `int ${parsed} (U32)`,
+        type: "U32",
+        value: String(parsed),
+        title: "Raw 32-bit integer value",
+      });
+    } else if (Number.isInteger(parsed) && parsed < 0 && parsed >= -2147483648) {
+      add({
+        label: `int ${parsed} (I32)`,
+        type: "I32",
+        value: String(parsed),
+        title: "Raw signed 32-bit integer value",
+      });
+    }
+    add({
+      label: `float ${parsed} (F32)`,
+      type: "F32",
+      value: String(parsed),
+      title: "Raw 32-bit float value",
+    });
+    add({
+      label: `double ${parsed} (F64)`,
+      type: "F64",
+      value: String(parsed),
+      title: "Raw 64-bit double value",
+    });
+  }
+
+  let pct: number | null = null;
+  if (hasPercent) {
+    if (parsed >= 0 && parsed <= 1000) pct = parsed;
+  } else if (parsed >= 0.5 && parsed <= 1000) {
+    pct =
+      (valueType.value === "F32" || valueType.value === "F64") && parsed <= 1
+        ? parsed * 100
+        : parsed;
+  }
+  if (pct !== null && pct >= 0.5 && pct <= 1000) {
+    const isWhole = Math.abs(pct - Math.round(pct)) < 1e-9;
+    const tolerancePct = isWhole ? 0.5 : 0.05;
+    const fractionRange = `${formatScanNumber((pct - tolerancePct) / 100)}..${formatScanNumber((pct + tolerancePct) / 100)}`;
+    const whole = Math.round(pct);
+    if (isWhole) {
+      add({
+        label: hasPercent
+          ? `int ${whole} (percent 0..100 U32)`
+          : `int ${whole} (0..100 U32)`,
+        type: "U32",
+        value: String(whole),
+        title: "Percentage stored as integer 0..100",
+      });
+    }
+    add({
+      label: `float ${fractionRange} (percent F32)`,
+      type: "F32",
+      value: fractionRange,
+      title: "Percentage stored as float 0..1 with display-rounding tolerance",
+    });
+    add({
+      label: `double ${fractionRange} (percent F64)`,
+      type: "F64",
+      value: fractionRange,
+      title: "Percentage stored as double 0..1 with display-rounding tolerance",
+    });
+    if (isWhole) {
+      add({
+        label: `int×100 ${whole * 100} (scaled U32)`,
+        type: "U32",
+        value: String(whole * 100),
+        title: "Percentage stored as scaled integer 0..10000",
+      });
+    }
+  }
+
+  return Array.from(candidates.values());
+});
+
+const canSmartScan = computed(
+  () =>
+    selectedPid.value !== null &&
+    !busy.value &&
+    smartCandidates.value.length > 0,
+);
+
 function scanCandidate(type: ScannerValueType, value: string): void {
   valueType.value = type;
   valueText.value = value;
   void scan();
+}
+
+function primaryScan(): void {
+  if (canSmartScan.value) {
+    void smartScan();
+  } else {
+    void scan();
+  }
 }
 
 const canScan = computed(
@@ -340,13 +498,17 @@ const canScan = computed(
     !busy.value,
 );
 
-const canRefine = computed(
-  () =>
-    sessionId.value !== null &&
-    hitCount.value > 0 &&
-    !busy.value &&
-    (compare.value !== "Exact" || exactValue.value.trim().length > 0),
-);
+const canRefine = computed(() => {
+  if (busy.value) return false;
+  if (compare.value === "Exact" && exactValue.value.trim().length === 0) return false;
+  if (smartGroups.value.length > 0) {
+    return smartGroups.value.some(
+      (group) =>
+        group.hitCount > 0 && NUMERIC_TYPES.includes(group.valueType as ScannerValueType),
+    );
+  }
+  return sessionId.value !== null && hitCount.value > 0;
+});
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -420,8 +582,21 @@ async function attach(): Promise<void> {
   }
 }
 
+function collectSessionIds(): string[] {
+  const ids = new Set<string>();
+  if (sessionId.value) ids.add(sessionId.value);
+  for (const group of smartGroups.value) ids.add(group.sessionId);
+  return Array.from(ids);
+}
+
+function releaseSessionIds(ids: string[]): void {
+  for (const id of new Set(ids)) {
+    void call("scanner.release", { sessionId: id }).catch(() => undefined);
+  }
+}
+
 function clearResults(): void {
-  const oldSession = sessionId.value;
+  const ids = collectSessionIds();
   sessionId.value = null;
   hits.value = [];
   hitCount.value = 0;
@@ -434,11 +609,71 @@ function clearResults(): void {
   refreshNotice.value = "";
   refreshError.value = "";
   changedAddresses.value = {};
+  smartGroups.value = [];
+  activeSmartIndex.value = -1;
   compare.value = "Changed";
   exactValue.value = "";
-  if (oldSession) {
-    void call("scanner.release", { sessionId: oldSession }).catch(() => undefined);
+  releaseSessionIds(ids);
+}
+
+function diffChangedAddresses(
+  previous: Map<string, string>,
+  nextHits: ScannerHit[],
+): Record<string, boolean> {
+  const changed: Record<string, boolean> = {};
+  for (const hit of nextHits) {
+    const oldValue = previous.get(hit.address);
+    if (oldValue !== undefined && oldValue !== hit.value) {
+      changed[hit.address] = true;
+    }
   }
+  return changed;
+}
+
+function loadSmartGroupIntoView(index: number): void {
+  const group = smartGroups.value[index];
+  if (!group) return;
+  activeSmartIndex.value = index;
+  sessionId.value = group.sessionId;
+  scanPid.value = group.pid;
+  scanValueType.value = group.valueType;
+  if (group.scope === "AllReadable" || group.scope === "WritableOnly") {
+    scanScope.value = group.scope;
+  }
+  hits.value = group.hits;
+  hitCount.value = group.hitCount;
+  truncated.value = group.truncated;
+  initialTruncated.value = group.initialTruncated ?? false;
+  scanMaxResults.value = group.maxResults ?? maxResults.value;
+  historyDepth.value = group.historyDepth ?? 0;
+  elapsedMs.value = group.elapsedMs;
+  changedAddresses.value = group.changedAddresses ?? {};
+  if (group.value !== undefined) {
+    if (historyDepth.value === 0 || compare.value === "Exact") {
+      exactValue.value = group.value;
+    }
+  }
+}
+
+function setSmartGroupResponse(
+  index: number,
+  response: ScannerScanResponse,
+  changed?: Record<string, boolean>,
+): void {
+  const current = smartGroups.value[index];
+  if (!current) return;
+  smartGroups.value[index] = {
+    ...response,
+    label: current.label,
+    changedAddresses: changed ?? current.changedAddresses ?? {},
+  };
+}
+
+function selectSmartGroup(index: number): void {
+  if (busy.value) return;
+  scanError.value = "";
+  refreshError.value = "";
+  loadSmartGroupIntoView(index);
 }
 
 async function scan(): Promise<void> {
@@ -461,6 +696,10 @@ async function scan(): Promise<void> {
       scope: scanScope.value,
       operationId: opId,
     });
+    const oldIds = collectSessionIds();
+    smartGroups.value = [];
+    activeSmartIndex.value = -1;
+    releaseSessionIds(oldIds);
     applyResponse(response);
   } catch (error) {
     scanError.value = errorMessage(error);
@@ -470,8 +709,227 @@ async function scan(): Promise<void> {
   }
 }
 
+async function smartScan(): Promise<void> {
+  if (!canSmartScan.value || selectedPid.value === null) return;
+  const candidates = smartCandidates.value;
+  if (!candidates.length) return;
+
+  smartScanBusy.value = true;
+  scanError.value = "";
+  refreshNotice.value = "";
+  refreshError.value = "";
+  changedAddresses.value = {};
+  progress.value = null;
+  const opId = newOperationId();
+  operationId.value = opId;
+
+  try {
+    const payloadCandidates: ScannerMultiScanCandidate[] = candidates.map(
+      (candidate) => ({
+        label: candidate.label,
+        valueType: candidate.type,
+        value: candidate.value,
+      }),
+    );
+    const response = await call<ScannerMultiScanResponse>(
+      "scanner.multiScan",
+      {
+        pid: selectedPid.value,
+        candidates: payloadCandidates,
+        maxResults: Math.max(1, Math.min(100000, Math.round(maxResults.value))),
+        scope: scanScope.value,
+        operationId: opId,
+      },
+    );
+
+    const oldIds = collectSessionIds();
+    releaseSessionIds(oldIds);
+    smartGroups.value = response.groups.map((group) => ({
+      ...group,
+      changedAddresses: {},
+    }));
+    const firstWithHits = smartGroups.value.findIndex((group) => group.hitCount > 0);
+    activeSmartIndex.value =
+      firstWithHits >= 0 ? firstWithHits : smartGroups.value.length ? 0 : -1;
+    if (activeSmartIndex.value >= 0) {
+      loadSmartGroupIntoView(activeSmartIndex.value);
+    }
+    refreshNotice.value =
+      `Smart scan ran ${response.groups.length} candidate encoding` +
+      `${response.groups.length === 1 ? "" : "s"} in ${response.elapsedMs} ms. ` +
+      "Change the value in-game, then press Refresh values: every candidate group is refreshed and groups with changed hits are highlighted. " +
+      "Quick refine buttons apply across all groups; click a group card to inspect its hits.";
+  } catch (error) {
+    scanError.value = errorMessage(error);
+  } finally {
+    if (operationId.value === opId) operationId.value = null;
+    smartScanBusy.value = false;
+  }
+}
+
+async function refineAllGroups(): Promise<void> {
+  if (refineBusy.value || smartGroups.value.length === 0) return;
+  refineBusy.value = true;
+  scanError.value = "";
+  refreshNotice.value = "";
+  refreshError.value = "";
+  changedAddresses.value = {};
+  progress.value = null;
+
+  let updated = 0;
+  let surviving = 0;
+  let firstError = "";
+  try {
+    for (let i = 0; i < smartGroups.value.length; i++) {
+      const group = smartGroups.value[i];
+      if (!group || group.hitCount === 0) continue;
+      try {
+        const response = await call<ScannerScanResponse>("scanner.refine", {
+          sessionId: group.sessionId,
+          compare: compare.value,
+          value: compare.value === "Exact" ? exactValue.value.trim() : undefined,
+        });
+        setSmartGroupResponse(i, response, {});
+        updated++;
+        if (response.hitCount > 0) surviving++;
+      } catch (error) {
+        if (!firstError) firstError = errorMessage(error);
+      }
+    }
+
+    if (smartGroups.value.length > 0) {
+      const current = smartGroups.value[activeSmartIndex.value];
+      if (!current || current.hitCount === 0) {
+        const firstWithHits = smartGroups.value.findIndex((group) => group.hitCount > 0);
+        activeSmartIndex.value =
+          firstWithHits >= 0
+            ? firstWithHits
+            : Math.max(0, Math.min(activeSmartIndex.value, smartGroups.value.length - 1));
+      }
+      loadSmartGroupIntoView(activeSmartIndex.value);
+    }
+    refreshNotice.value = `Refined ${updated} candidate group${updated === 1 ? "" : "s"} with ${compare.value}: ${surviving} group${surviving === 1 ? "" : "s"} still have hits.`;
+    if (firstError) scanError.value = firstError;
+  } catch (error) {
+    scanError.value = errorMessage(error);
+  } finally {
+    refineBusy.value = false;
+  }
+}
+
+async function refreshAllGroups(): Promise<void> {
+  if (refreshBusy.value || smartGroups.value.length === 0) return;
+  refreshBusy.value = true;
+  refreshNotice.value = "";
+  refreshError.value = "";
+  scanError.value = "";
+  progress.value = null;
+  changedAddresses.value = {};
+
+  let updated = 0;
+  let changedGroups = 0;
+  let changedTotal = 0;
+  let unreadableTotal = 0;
+  try {
+    for (let i = 0; i < smartGroups.value.length; i++) {
+      const group = smartGroups.value[i];
+      if (
+        !group ||
+        group.hitCount === 0 ||
+        !NUMERIC_TYPES.includes(group.valueType as ScannerValueType)
+      ) {
+        continue;
+      }
+      const previousValues = new Map<string, string>();
+      for (const hit of group.hits) previousValues.set(hit.address, hit.value);
+      const response = await call<ScannerScanResponse>(
+        "scanner.refreshValues",
+        { sessionId: group.sessionId },
+      );
+      const changed = diffChangedAddresses(previousValues, response.hits);
+      setSmartGroupResponse(i, response, changed);
+      updated++;
+      const groupChanged = response.changedCount ?? 0;
+      if (groupChanged > 0) changedGroups++;
+      changedTotal += groupChanged;
+      unreadableTotal += response.unreadableCount ?? 0;
+    }
+
+    const changedIndex = smartGroups.value.findIndex(
+      (group) => (group.changedCount ?? 0) > 0,
+    );
+    if (changedIndex >= 0) {
+      activeSmartIndex.value = changedIndex;
+    } else if (
+      activeSmartIndex.value < 0 ||
+      !smartGroups.value[activeSmartIndex.value]
+    ) {
+      activeSmartIndex.value = smartGroups.value.length ? 0 : -1;
+    }
+    if (activeSmartIndex.value >= 0) {
+      loadSmartGroupIntoView(activeSmartIndex.value);
+    }
+
+    const focus = activeSmartGroup.value;
+    refreshNotice.value =
+      changedGroups > 0
+        ? `Refreshed ${updated} candidate group${updated === 1 ? "" : "s"}: ${changedTotal} value${changedTotal === 1 ? "" : "s"} changed in ${changedGroups} group${changedGroups === 1 ? "" : "s"}` +
+          `${unreadableTotal ? `, ${unreadableTotal} unreadable` : ""}. ` +
+          (focus
+            ? `Focused "${focus.label}" — inspect its hits or click Changed / Increased to refine all groups.`
+            : "")
+        : `Refreshed ${updated} candidate group${updated === 1 ? "" : "s"}: no candidate values changed. ` +
+          "Confirm you attached to Go Next.x86_64, change the value in-game after the scan, then press Refresh values again (or rescan for a rarer value).";
+  } catch (error) {
+    refreshError.value = errorMessage(error);
+  } finally {
+    refreshBusy.value = false;
+  }
+}
+
+async function undoAllGroups(): Promise<void> {
+  if (undoBusy.value || smartGroups.value.length === 0) return;
+  undoBusy.value = true;
+  scanError.value = "";
+  refreshNotice.value = "";
+  refreshError.value = "";
+  changedAddresses.value = {};
+  let undone = 0;
+  try {
+    for (let i = 0; i < smartGroups.value.length; i++) {
+      const group = smartGroups.value[i];
+      if (!group || (group.historyDepth ?? 0) === 0) continue;
+      const response = await call<ScannerScanResponse>(
+        "scanner.undoRefine",
+        { sessionId: group.sessionId },
+      );
+      setSmartGroupResponse(i, response, {});
+      undone++;
+    }
+    if (smartGroups.value.length > 0) {
+      if (
+        activeSmartIndex.value < 0 ||
+        !smartGroups.value[activeSmartIndex.value]
+      ) {
+        activeSmartIndex.value = 0;
+      }
+      loadSmartGroupIntoView(activeSmartIndex.value);
+    }
+    refreshNotice.value = `Undid the last refine in ${undone} candidate group${undone === 1 ? "" : "s"}.`;
+  } catch (error) {
+    scanError.value = errorMessage(error);
+  } finally {
+    undoBusy.value = false;
+  }
+}
+
 async function refine(overrideCompare?: ScannerCompare): Promise<void> {
   if (overrideCompare) compare.value = overrideCompare;
+  if (smartGroups.value.length > 0) {
+    if (compare.value === "Exact" && exactValue.value.trim().length === 0) return;
+    await refineAllGroups();
+    return;
+  }
   if (!canRefine.value || !sessionId.value) return;
   refineBusy.value = true;
   scanError.value = "";
@@ -499,6 +957,10 @@ async function refine(overrideCompare?: ScannerCompare): Promise<void> {
 }
 
 async function refreshValues(): Promise<void> {
+  if (smartGroups.value.length > 0) {
+    await refreshAllGroups();
+    return;
+  }
   if (!canRefresh.value || !sessionId.value) return;
   refreshBusy.value = true;
   refreshNotice.value = "";
@@ -539,6 +1001,10 @@ async function refreshValues(): Promise<void> {
 }
 
 async function undoRefine(): Promise<void> {
+  if (smartGroups.value.length > 0) {
+    await undoAllGroups();
+    return;
+  }
   if (!canUndoRefine.value || !sessionId.value) return;
   undoBusy.value = true;
   scanError.value = "";
@@ -759,6 +1225,31 @@ async function cancelOperation(): Promise<void> {
 }
 
 async function loadMore(): Promise<void> {
+  if (smartGroups.value.length > 0) {
+    const index = activeSmartIndex.value;
+    const group = smartGroups.value[index];
+    if (!group || group.hits.length >= group.hitCount) return;
+    pageBusy.value = true;
+    try {
+      const page = await call<ScannerPageResponse>("scanner.page", {
+        sessionId: group.sessionId,
+        offset: group.hits.length,
+        limit: 500,
+      });
+      smartGroups.value[index] = {
+        ...group,
+        hits: [...group.hits, ...page.hits],
+        hitCount: page.total,
+        truncated: page.truncated,
+      };
+      loadSmartGroupIntoView(index);
+    } catch (error) {
+      scanError.value = errorMessage(error);
+    } finally {
+      pageBusy.value = false;
+    }
+    return;
+  }
   if (!sessionId.value || hits.value.length >= hitCount.value) return;
   pageBusy.value = true;
   try {
@@ -811,11 +1302,7 @@ onBeforeUnmount(() => {
       () => undefined,
     );
   }
-  if (sessionId.value) {
-    void call("scanner.release", { sessionId: sessionId.value }).catch(
-      () => undefined,
-    );
-  }
+  releaseSessionIds(collectSessionIds());
 });
 </script>
 
@@ -825,11 +1312,12 @@ onBeforeUnmount(() => {
       <p class="eyebrow">M1/M2 · memory scanner</p>
       <h2>Process memory scanner</h2>
       <p class="lede">
-        Attach to a local Linux process, scan memory for typed values, strings
-        or byte patterns, then narrow candidates. Writable-only scanning skips
-        code/read-only mappings by default, <strong>Refresh values</strong> shows
-        which hits moved while you played, quick refine buttons filter them, and
-        every refine can be undone.
+        Attach to a local Linux process, then find values without guessing the
+        storage type: <strong>Smart scan</strong> tries all plausible encodings
+        of your displayed value at once (int, float/double, percentage ranges,
+        scaled int), and <strong>Refresh values</strong> / quick refine act across
+        every candidate group so the real representation reveals itself. Regular
+        typed/string/pattern scans, ranges and undo remain available.
       </p>
     </header>
 
@@ -954,7 +1442,7 @@ onBeforeUnmount(() => {
               :placeholder="valuePlaceholder"
               :disabled="busy"
               spellcheck="false"
-              @keyup.enter="scan"
+              @keyup.enter="primaryScan()"
             />
           </div>
           <div class="max-results">
@@ -999,8 +1487,29 @@ onBeforeUnmount(() => {
         </p>
 
         <div class="actions">
-          <button class="primary" :disabled="!canScan" @click="scan">
-            {{ scanBusy ? "Scanning…" : "Scan memory" }}
+          <button
+            v-if="isNumericInputType"
+            class="primary"
+            :disabled="!canSmartScan"
+            :title="smartCandidates.length
+              ? `Run these candidate scans together: ${smartCandidates.map((c) => c.label).join(', ')}`
+              : 'Enter a plain value or percentage (clear min..max ranges) to use Smart scan'"
+            @click="smartScan"
+          >
+            {{ smartScanBusy
+              ? "Smart scanning…"
+              : `Smart scan${smartCandidates.length ? ` (${smartCandidates.length} encoding${smartCandidates.length === 1 ? "" : "s"})` : ""}` }}
+          </button>
+          <button
+            :class="isNumericInputType ? 'ghost' : 'primary'"
+            :disabled="!canScan"
+            @click="scan"
+          >
+            {{ scanBusy
+              ? "Scanning…"
+              : isNumericInputType
+                ? "Scan current type only"
+                : "Scan memory" }}
           </button>
           <button
             v-if="operationId"
@@ -1023,8 +1532,8 @@ onBeforeUnmount(() => {
             ></div>
           </div>
           <span class="progress-label">
-            {{ progress.kind }} · {{ progressPercent }}% ·
-            {{ progress.hitCount }} hits ·
+            {{ progress.kind }}<template v-if="progress.label"> · {{ progress.label }}</template>
+            · {{ progressPercent }}% · {{ progress.hitCount }} hits ·
             {{ formatBytes(progress.workDone) }} /
             {{ formatBytes(progress.workTotal) }}
           </span>
@@ -1040,7 +1549,11 @@ onBeforeUnmount(() => {
               :disabled="!canUndoRefine"
               @click="undoRefine"
             >
-              {{ undoBusy ? "Undoing…" : `Undo refine${historyDepth ? ` (${historyDepth})` : ""}` }}
+              {{ undoBusy
+                ? "Undoing…"
+                : smartGroups.length
+                  ? "Undo refine all groups"
+                  : `Undo refine${historyDepth ? ` (${historyDepth})` : ""}` }}
             </button>
           </div>
           <p class="muted hint refine-tip">
@@ -1049,6 +1562,11 @@ onBeforeUnmount(() => {
             keep only candidates that changed, stayed the same, rose, or fell.
             For a known new value, choose <strong>Exact</strong> and press
             <strong>Refine hits</strong>. <strong>Undo refine</strong> steps back.
+            <template v-if="smartGroups.length">
+              With <strong>Smart scan</strong>, Refresh and quick refine apply
+              across every candidate encoding group; the group whose hits change
+              is the correct storage type.
+            </template>
           </p>
           <div class="quick-refine">
             <span class="muted quick-label">Quick refine:</span>
@@ -1145,6 +1663,41 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <div v-if="smartGroups.length" class="smart-groups">
+          <div class="smart-groups-head">
+            <strong>
+              Candidate encodings ({{ smartGroups.length }})
+              <template v-if="activeSmartGroup">
+                · active: <span class="mono">{{ activeSmartGroup.label }}</span>
+              </template>
+            </strong>
+            <span class="muted">
+              Refresh and quick refine apply to all groups; click one to inspect.
+            </span>
+          </div>
+          <div class="smart-group-grid">
+            <button
+              v-for="(group, index) in smartGroups"
+              :key="group.sessionId"
+              class="smart-group-card"
+              :class="{ active: index === activeSmartIndex, empty: group.hitCount === 0 }"
+              :disabled="busy"
+              @click="selectSmartGroup(index)"
+            >
+              <span class="smart-group-label">{{ group.label }}</span>
+              <span class="smart-group-meta">
+                {{ group.hitCount }} hit{{ group.hitCount === 1 ? "" : "s" }}
+                <template v-if="(group.changedCount ?? 0) > 0">
+                  · <strong class="group-changed">{{ group.changedCount }} changed</strong>
+                </template>
+                <template v-if="(group.historyDepth ?? 0) > 0">
+                  · undo {{ group.historyDepth }}
+                </template>
+              </span>
+            </button>
+          </div>
+        </div>
+
         <p v-if="scannedProcess?.kind === 'launcher'" class="warn-banner">
           <strong>You scanned a launcher helper ({{ scannedProcess.name }}), not the game.</strong>
           Its memory does not change when the game's gold/health values change, so
@@ -1222,8 +1775,14 @@ onBeforeUnmount(() => {
           </table>
         </div>
         <div v-else-if="sessionId" class="zero-box">
-          <h4>0 candidates left</h4>
-          <p class="muted">Refining removed every address. The most common causes:</p>
+          <h4>{{ smartAllEmpty ? "No candidate encoding matched" : "0 candidates left" }}</h4>
+          <p v-if="smartAllEmpty" class="muted">
+            None of the Smart scan candidate types/values matched any address.
+            Confirm the scanned process is the game, try <strong>All readable
+            memory</strong>, raise <strong>Max hits</strong>, or use a different
+            displayed value (for example the new value after a change).
+          </p>
+          <p v-else class="muted">Refining removed every address. The most common causes:</p>
           <ul class="zero-list">
             <li>
               The initial scan hit the <strong>Max hits</strong> cap
@@ -1851,6 +2410,73 @@ button:disabled {
   border: 1px solid rgba(79, 110, 247, 0.28);
   border-radius: 9px;
   background: rgba(79, 110, 247, 0.06);
+}
+
+.smart-groups {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(79, 110, 247, 0.28);
+  border-radius: 10px;
+  background: rgba(79, 110, 247, 0.05);
+}
+
+.smart-groups-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.smart-group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.smart-group-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.55);
+  color: inherit;
+  text-align: left;
+  font-weight: 500;
+}
+
+.smart-group-card:hover:not(:disabled) {
+  border-color: #4f6ef7;
+}
+
+.smart-group-card.active {
+  border-color: #4f6ef7;
+  box-shadow: 0 0 0 2px rgba(79, 110, 247, 0.18);
+  background: rgba(79, 110, 247, 0.11);
+}
+
+.smart-group-card.empty {
+  opacity: 0.62;
+}
+
+.smart-group-label {
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.smart-group-meta {
+  font-size: 0.74rem;
+  color: #62708a;
+}
+
+.group-changed {
+  color: #087e5d;
 }
 
 .quick-label,

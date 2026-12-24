@@ -18,6 +18,12 @@ internal static class ScannerHandlers
                 maxResults: Math.Clamp(OptionalInt(p, "maxResults") ?? 50_000, 1, 100_000),
                 operationId: OptionalString(p, "operationId"),
                 scope: ParseScope(OptionalString(p, "scope"))))
+            .On("scanner.multiScan", p => scanner.MultiScan(
+                pid: RequireInt(p, "pid"),
+                candidates: ParseCandidates(p),
+                maxResults: Math.Clamp(OptionalInt(p, "maxResults") ?? 50_000, 1, 100_000),
+                operationId: OptionalString(p, "operationId"),
+                scope: ParseScope(OptionalString(p, "scope"))))
             .On("scanner.refine", p => scanner.RefineScan(
                 sessionId: RequireString(p, "sessionId"),
                 compare: ParseEnum<ScanCompare>(RequireString(p, "compare"), "compare"),
@@ -94,6 +100,32 @@ internal static class ScannerHandlers
         {
             throw new BridgeException($"Parameter '{name}' must be a string.");
         }
+    }
+
+    private static List<SmartScanCandidate> ParseCandidates(JsonNode? parameters)
+    {
+        if (parameters is not JsonObject obj ||
+            !obj.TryGetPropertyValue("candidates", out JsonNode? node) ||
+            node is not JsonArray array ||
+            array.Count == 0)
+        {
+            throw new BridgeException("Provide at least one scan candidate.");
+        }
+        if (array.Count > 16)
+            throw new BridgeException("Too many scan candidates (max 16).");
+
+        var candidates = new List<SmartScanCandidate>(array.Count);
+        for (int i = 0; i < array.Count; i++)
+        {
+            if (array[i] is not JsonObject item)
+                throw new BridgeException($"Candidate {i} must be an object with label, valueType and value.");
+
+            ScanValueType valueType = ParseEnum<ScanValueType>(RequireString(item, "valueType"), "valueType");
+            string value = RequireString(item, "value");
+            string label = OptionalString(item, "label") ?? $"{valueType} {value}";
+            candidates.Add(new SmartScanCandidate(label.Trim(), valueType, value));
+        }
+        return candidates;
     }
 
     private static ScanScope ParseScope(string? text)

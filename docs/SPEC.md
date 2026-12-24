@@ -413,7 +413,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Managed decompiler (M3) is implemented in §12 and managed edit/compile/apply + linking (M4) in §13;
   native/patch milestones remain planned.
 
-**M2.1 scanner usability follow-up (done in v0.4.1–v0.4.4)**
+**M2.1 scanner usability follow-up (done in v0.4.1–v0.5.0)**
 
 - `ScanScope` (`AllReadable`, `WritableOnly`) on `ScanEngine.StartScan`/`scanner.scan`; writable-only skips
   non-writable mappings (UI default) to cut false hits for mutable game values; `AllReadable` remains available for
@@ -435,6 +435,18 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   numeric input offers `int`, `float range` (0..1 with display-rounding tolerance), `double range`, and scaled
   `int×100` one-click scans (`scanCandidate` fills type/value and scans). Tests cover F32/F64/U32 ranges, refresh,
   Increased refine and invalid range.
+- Guided multi-type **Smart scan** (v0.5.0): backend `scanner.multiScan` accepts up to 16 candidate
+  `{label, valueType, value}` queries, runs them as independent scan sessions under one operation/cancel token
+  (progress events `kind:"smart"` include `label`), returns labeled groups; cleans up created sessions on
+  cancel/error. UI derives candidate encodings from a displayed number/percent (raw int/float/double + percentage
+  int/float-range/double-range/scaled-int), stores groups (`SmartGroup`), exposes group cards with hit counts,
+  changed counts and history depth; `Refresh values`, quick refine and Undo act across all groups (auto-focusing the
+  first changed/surviving group); selecting a card drives the existing table/watch/pointer/snapshot session-bound
+  actions. `scanner.progress` event gains optional `label`. Smart scan is sequential candidate passes (3–6 scans),
+  not a fused multi-query kernel; candidate choices are deterministic heuristics, not ML. Groups are separate
+  sessions (snapshot/diff and pointer target use the focused group). Tests: backend `MultiScan_ReturnsCandidateGroupsAndRefreshWorksPerGroup`
+  (3 groups including U32 + F32 range + F64 range, distinct sessions, per-group refresh, validation errors). Totals
+  now 22 engine + 17 backend = 39 tests.
 - Refine history: `RefineScan` pushes the prior hit list/value/query/truncation before replacing state (cap 20);
   `UndoRefine` / `scanner.undoRefine` restores it. History is per scan session and does not undo writes to the
   process.
@@ -451,9 +463,9 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Tests: engine `WritableScope_RefreshValues_And_UndoRefine` (all hits in writable regions, refresh changed count,
   history restore) + argv[0] assertion; backend `WritableScope_RefreshValues_UndoRefine_Workflow` + invalid scope
   error + `ProcessClassificationTests` (reaper/runtime/shell wrappers, Unity game/display name, generic process);
-  truncation test asserts `maxResults` + `initialTruncated`. Totals 22 engine + 16 backend = 38 tests.
-  Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned scans and multi-type simultaneous scans
-  are still not implemented; `Refresh values` is numeric-only and
+  truncation test asserts `maxResults` + `initialTruncated`. Totals 22 engine + 17 backend = 39 tests.
+  Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned scans and fused single-pass
+  multi-type kernels are still not implemented (Smart scan runs candidate sessions sequentially); `Refresh values` is numeric-only and
   highlights only the currently loaded preview rows (`changedCount` covers all hits). Range scans are linear per-byte
   (no SIMD range kernel) and wide ranges can hit the result cap quickly; percentages still require the right type
   candidate among the helper choices. No ML candidate-ranking/model is used: scanning remains deterministic.
@@ -573,7 +585,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   exact original bytes/hash and original behavior (`13`); invalid source leaves file untouched; external
   `System.Math` imports remap fine; journal listing skips corrupt lines. Existing table test now also asserts
   link → save → load preserves `linkedMethod` and `unlink` clears it. Totals at M4: 20 engine + 12 backend = 32
-  tests; M2.1 scanner usability + process picker + percent/range adds 2 engine + 4 backend → 38 total, Debug + Release green.
+  tests; M2.1 scanner usability + process picker + percent/range + smart scan adds 2 engine + 5 backend → 39 total, Debug + Release green.
 
 **Honest gaps / deviations**
 

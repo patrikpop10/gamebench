@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.4.4` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.5.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -91,8 +91,17 @@ The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
    because their command lines also contain the game path — tick **Show launcher helpers** if needed. Pick a process
    and press `Attach`; the summary shows readable region count and readable bytes, with errors inline.
 3. **Scan**: choose a value type (`U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
-   `BytePattern`), a **Memory scope**, enter a value and `Max hits` (default 50,000, capped at 100,000), press
-   `Scan memory`.
+   `BytePattern`), a **Memory scope**, enter a value and `Max hits` (default 50,000, capped at 100,000).
+   - **Smart scan (recommended for numbers)**: type the displayed value once (e.g. `35` or `37%`), press
+     **Smart scan (N encodings)**. GameBench scans all plausible storage candidates as separate labeled groups:
+     raw `int`/`float`/`double`, plus percentage interpretations (`int` 0..100, `float`/`double` 0..1 ranges, scaled
+     `int×100`). Each group keeps its own session/hits/history. Change the value in-game, press **Refresh values**:
+     every group is refreshed and groups whose hits changed show a green `N changed` badge; the group with changed
+     hits is the right encoding. **Focused group cards** in Results switch the table/actions; clicking a card lets
+     you inspect hits, watch addresses, pointer scan or refine just that group. Quick refine buttons while groups
+     are shown apply to **all groups** (`Changed`/`Unchanged`/`Increased`/`Decreased`); **Undo refine all groups**
+     restores the prior step in every group. Press `Scan current type only` for a single-type scan.
+   - `37%` / percentage helper buttons also still run one candidate immediately if you prefer.
    - **Writable only** (default) scans heap/stack/writable data and skips executable/read-only mappings; this
      removes most false hits for mutable values (health, ammo, gold, timers). Switch to **All readable memory**
      when searching for string constants or patterns in read-only data.
@@ -260,7 +269,7 @@ threading notes, and packaging guidance.
 
 ```bash
 dotnet build GameBench.slnx                    # engine + backend + tests
-dotnet test GameBench.slnx                     # 22 engine + 16 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
+dotnet test GameBench.slnx                     # 22 engine + 17 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -312,6 +321,12 @@ the folder next to the executable first, then the bundled resource directory, th
 - **`Unknown scan session`** — the session was released or the backend restarted (window reload); run `Scan` again.
 - **Scan is slow or returns huge hit counts** — scanning covers all readable regions; narrow the value type/scope,
   scan for a more distinctive value/pattern, or raise/lower `Max hits`. Cancel stops the operation.
+- **Smart scan shows groups but no values change after Refresh values** — confirm the Results header shows the game
+  process (`Go Next.x86_64`), make sure you changed the value in-game *after* the Smart scan, and press Refresh
+  values again. If all groups show 0 hits initially, try `All readable memory`, raise Max hits, or use the new
+  displayed value. Smart scan runs its candidate scans sequentially (typically 3–6 passes), so progress streams
+  `smart · <label>`; Cancel stops it. Groups are independent sessions; Snapshot/diff saves the focused group and
+  Watch/Pointers use the focused group's type.
 - **Finding a percentage value (e.g. 37%)** — the displayed `37%` may be stored as `int 37` (0..100), `float 0.37`
   or `double 0.37` (0..1), or a scaled integer such as `3700` (0..10000). Use the **percentage helper** buttons under
   the Value field: they fill type + value/range and scan immediately. Because displays round, the float/double helper
@@ -464,7 +479,7 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Decompiler editor/diagnostics/patch-history/watch-link UI, 2 new backend patch tests + link assertions
   (20 engine + 12 backend = 32 tests, incl. executing patched fixture method in a collectible load context and
   hash-checked revert).
-- **M2.1 scanner usability + process picker: done (v0.4.1/v0.4.4)** — `ProcessInfo.Executable` (argv[0]) and
+- **M2.1 scanner usability + process picker: done (v0.4.1/v0.5.0)** — `ProcessInfo.Executable` (argv[0]) and
   backend process classification (`kind`: `game`/`launcher`/`process`, `displayName`, `executable`), UI hides
   launcher helpers by default with toggle/hidden count, sorts likely games first, auto-selects visible filter match,
   shows Unity alias; `ScanScope` (`WritableOnly`/`AllReadable`) in `ScanEngine.StartScan`/`scanner.scan`; per-hit
@@ -477,5 +492,10 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Results header and launcher-helper warning. v0.4.4 adds numeric `min..max` inclusive range scanning (`36.5..37.5`,
   any byte offset; refine/refresh compatible), percent syntax (`37%`) and UI percentage-helper one-click scans
   (`int`, `float range`, `double range`, `int×100`), 1 new engine + 1 new backend test (22 engine + 16 backend = 38).
+- **Smart multi-type scan: done (v0.5.0)** — `scanner.multiScan` + `ScanEngine` candidate sessions, labeled progress
+  (`kind: "smart"` + `label`), UI Smart scan button generating 3–6 candidate encodings from the displayed value,
+  candidate group cards with per-group changed counts/history, Refresh values + quick refine + Undo across all
+  groups, focused group selection for table/watch/pointers/snapshot, and zero-candidate guidance; 1 new backend test
+  (22 engine + 17 backend = 39 tests).
 - **Next (M5/M6)**: native ELF decompiler-lite and native live patch/debug/module milestones; managed hot-load
   and richer property/generic editing can follow later.

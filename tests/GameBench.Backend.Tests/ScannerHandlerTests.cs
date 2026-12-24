@@ -12,6 +12,8 @@ namespace GameBench.Backend.Tests;
 public class ScannerHandlerTests
 {
     private const long U32Offset = 0x100;
+    private const long FloatOffset = 0x400;
+    private const long DoubleOffset = 0x408;
     private const long PointerOneOffset = 0x600;
     private const long PointerTwoOffset = 0x610;
     private const uint InitialU32 = 0x13579BDF;
@@ -270,6 +272,101 @@ public class ScannerHandlerTests
             ["valueType"] = "F32",
             ["value"] = "10..5",
         }, "Range minimum");
+    }
+
+    [Fact]
+    public void MultiScan_ReturnsCandidateGroupsAndRefreshWorksPerGroup()
+    {
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        using var fixture = new FixtureProcess();
+        string initialText = InitialU32.ToString(CultureInfo.InvariantCulture);
+
+        JsonObject multi = OkData("scanner.multiScan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["scope"] = "WritableOnly",
+            ["maxResults"] = 50000,
+            ["operationId"] = "op-smart",
+            ["candidates"] = new JsonArray(
+                new JsonObject
+                {
+                    ["label"] = "int initial",
+                    ["valueType"] = "U32",
+                    ["value"] = initialText,
+                },
+                new JsonObject
+                {
+                    ["label"] = "float 123.5 range",
+                    ["valueType"] = "F32",
+                    ["value"] = "123.49..123.51",
+                },
+                new JsonObject
+                {
+                    ["label"] = "double 456.75 range",
+                    ["valueType"] = "F64",
+                    ["value"] = "456.74..456.76",
+                }),
+        });
+
+        Assert.Equal("op-smart", multi["operationId"]!.GetValue<string>());
+        JsonArray groups = multi["groups"]!.AsArray();
+        Assert.Equal(3, groups.Count);
+        string[] labels = groups.Select(g => g!["label"]!.GetValue<string>()).ToArray();
+        Assert.Equal(new[] { "int initial", "float 123.5 range", "double 456.75 range" }, labels);
+        Assert.Equal("U32", groups[0]!["valueType"]!.GetValue<string>());
+        Assert.Equal("F32", groups[1]!["valueType"]!.GetValue<string>());
+        Assert.Equal("F64", groups[2]!["valueType"]!.GetValue<string>());
+
+        string session0 = groups[0]!["sessionId"]!.GetValue<string>();
+        string session1 = groups[1]!["sessionId"]!.GetValue<string>();
+        string session2 = groups[2]!["sessionId"]!.GetValue<string>();
+        Assert.Equal(3, new[] { session0, session1, session2 }.Distinct().Count());
+
+        string targetHex = $"0x{fixture.BaseAddress + U32Offset:X}";
+        Assert.Contains(
+            groups[0]!["hits"]!.AsArray(),
+            hit => hit?["address"]?.GetValue<string>() == targetHex);
+        Assert.Contains(
+            groups[1]!["hits"]!.AsArray(),
+            hit => hit?["address"]?.GetValue<string>() == $"0x{fixture.BaseAddress + FloatOffset:X}");
+        Assert.Contains(
+            groups[2]!["hits"]!.AsArray(),
+            hit => hit?["address"]?.GetValue<string>() == $"0x{fixture.BaseAddress + DoubleOffset:X}");
+
+        const uint increased = InitialU32 + 1;
+        ProcessSession.Open(fixture.Pid).WriteMemory(
+            fixture.BaseAddress + U32Offset,
+            BitConverter.GetBytes(increased));
+        JsonObject refreshed = OkData("scanner.refreshValues", new JsonObject
+        {
+            ["sessionId"] = session0,
+        });
+        Assert.True(refreshed["changedCount"]!.GetValue<int>() >= 1);
+        Assert.Contains(
+            refreshed["hits"]!.AsArray(),
+            hit => hit?["address"]?.GetValue<string>() == targetHex &&
+                   hit?["value"]?.GetValue<string>() == increased.ToString(CultureInfo.InvariantCulture));
+
+        OkData("scanner.release", new JsonObject { ["sessionId"] = session0 });
+        OkData("scanner.release", new JsonObject { ["sessionId"] = session1 });
+        OkData("scanner.release", new JsonObject { ["sessionId"] = session2 });
+
+        ErrorResponse("scanner.multiScan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["candidates"] = new JsonArray(),
+        }, "at least one scan candidate");
+
+        ErrorResponse("scanner.multiScan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["candidates"] = new JsonArray(new JsonObject
+            {
+                ["label"] = "bad range",
+                ["valueType"] = "F32",
+                ["value"] = "10..5",
+            }),
+        }, "Invalid candidate");
     }
 
     [Fact]
