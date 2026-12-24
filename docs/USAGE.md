@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.5.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.5.1` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -269,7 +269,7 @@ threading notes, and packaging guidance.
 
 ```bash
 dotnet build GameBench.slnx                    # engine + backend + tests
-dotnet test GameBench.slnx                     # 22 engine + 17 backend tests (child process, compiled C# corpus, patch/revert, scanner UX)
+dotnet test GameBench.slnx                     # 22 engine + 19 backend tests (child process, compiled C# corpus, patch/revert, scanner UX, discovery)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -365,9 +365,15 @@ the folder next to the executable first, then the bundled resource directory, th
   raise depth, check the target address, and remember pointers inside non-writable/module mappings are not
   sources.
 - **Decompiler cannot open a file** — enter the path to a managed `.dll`/`.exe` (not a directory); native-only
-  binaries/IL2CPP executables have no CLI metadata and are rejected. Release build's game assemblies usually live
-  under a `Managed/` folder (e.g. `.../GameName_Data/Managed/Assembly-CSharp.dll` for Unity Mono); readable
-  permissions only.
+  binaries/IL2CPP executables have no CLI metadata and are rejected. Use **Open from a running game → Find game
+  binaries** to discover candidates automatically; it flags **Unity IL2CPP / native runtime** games (for example Go
+  Next has `GameAssembly.so` + `il2cpp_data` and no `Managed/*.dll`; managed decompiler cannot open those until the
+  M5 native ELF milestone). Mono/Unity games usually expose `.../GameName_Data/Managed/Assembly-CSharp.dll` in the
+  candidate list with a `managed .NET` chip. Readable permissions only.
+- **Switching tabs clears the attached process / scan / loaded assembly** — fixed in v0.5.1: tab views stay mounted
+  (hidden with `v-show`) instead of unmounting, so Scanner preserves the selected/attached process, scan session,
+  hits and settings; Decompiler keeps the open assembly and discovery; Watchlist keeps loaded watches; background
+  polling pauses while its tab is not visible.
 - **Decompiled output has `// unsupported` comments or `goto IL_xxxx;`** — expected for the M3 subset: branch/loop
   structure is labels+goto, and array/string-interpolation/rare IL opcodes are approximated and annotated.
   Metadata/signatures come from the in-box metadata reader; IL listing shows the exact decoded instructions.
@@ -395,9 +401,18 @@ the folder next to the executable first, then the bundled resource directory, th
 ## 8. Use the Decompiler, edit & patch workbench (M3/M4)
 
 1. Switch to **Decompiler** in the top tabs.
-2. Enter a local managed `.dll`/`.exe` path (for Unity Mono games, the `Managed/Assembly-CSharp.dll` in the game's
-   data folder; dev/test fixture: `tests/GameBench.DecompilerFixture/bin/Debug/net11.0/GameBench.DecompilerFixture.dll`)
-   and press **Open assembly**. The card shows assembly name/version/module, type/method/field counts, full path.
+2. **Open from a running game (recommended)** — pick the game process (filter, likely games sorted first, launcher
+   helpers hidden), press **Find game binaries**. GameBench calls `decompiler.discover` and resolves the process
+   executable (`/proc/<pid>/exe`), game folder, mapped/game-folder `.dll`/`.exe`/top-level `.so` files and Unity
+   `*_Data/Managed` folders; each candidate is probed for managed .NET metadata and shown with `managed .NET` or
+   `native` chip plus source/size/relative path. Click **Open** on a managed assembly to load it (close the previous
+   one automatically). **IL2CPP/native games** (for example Go Next: `GameAssembly.so` + `il2cpp_data`, no Managed
+   DLLs) show a clear notice and list native files without an Open button — managed decompilation cannot open .NET
+   PE-unrelated ELF/IL2CPP binaries yet (native ELF decompiler is M5).
+3. **Manual path fallback** — enter a local managed `.dll`/`.exe` path (for Unity Mono games, the
+   `Managed/Assembly-CSharp.dll` in the game's data folder; dev/test fixture:
+   `tests/GameBench.DecompilerFixture/bin/Debug/net11.0/GameBench.DecompilerFixture.dll`) and press **Open assembly**.
+   The card shows assembly name/version/module, type/method/field counts, full path.
 3. Browse **Types** (filterable/paginated) or use **Search** to match type names and method names across the
    assembly. Clicking a type loads its fields and method list; clicking a method decompiles it.
 4. Method view shows:
@@ -479,7 +494,7 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Decompiler editor/diagnostics/patch-history/watch-link UI, 2 new backend patch tests + link assertions
   (20 engine + 12 backend = 32 tests, incl. executing patched fixture method in a collectible load context and
   hash-checked revert).
-- **M2.1 scanner usability + process picker: done (v0.4.1/v0.5.0)** — `ProcessInfo.Executable` (argv[0]) and
+- **M2.1 scanner usability + process picker: done (v0.4.1–v0.5.0)** — `ProcessInfo.Executable` (argv[0]) and
   backend process classification (`kind`: `game`/`launcher`/`process`, `displayName`, `executable`), UI hides
   launcher helpers by default with toggle/hidden count, sorts likely games first, auto-selects visible filter match,
   shows Unity alias; `ScanScope` (`WritableOnly`/`AllReadable`) in `ScanEngine.StartScan`/`scanner.scan`; per-hit
@@ -492,6 +507,12 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Results header and launcher-helper warning. v0.4.4 adds numeric `min..max` inclusive range scanning (`36.5..37.5`,
   any byte offset; refine/refresh compatible), percent syntax (`37%`) and UI percentage-helper one-click scans
   (`int`, `float range`, `double range`, `int×100`), 1 new engine + 1 new backend test (22 engine + 16 backend = 38).
+- **Decompiler process discovery + persistent tabs: done (v0.5.1)** — `BinaryDiscovery` (`decompiler.discover`):
+  `/proc/<pid>/exe` + `cwd` resolution, game-folder + `*_Data/Managed` + `/proc/<pid>/maps` DLL/EXE/native candidate
+  collection, `ManagedAssembly` probing, IL2CPP detection (`GameAssembly.so`/`il2cpp_data`), display names/process
+  kind reuse; Decompiler UI **Open from a running game** picker + candidate list with one-click managed Open and
+  native/IL2CPP explanation; App tabs kept mounted (`v-show`) with tab-aware polling so process/scan/assembly survive
+  tab switches; 2 new backend tests (22 engine + 19 backend = 41).
 - **Smart multi-type scan: done (v0.5.0)** — `scanner.multiScan` + `ScanEngine` candidate sessions, labeled progress
   (`kind: "smart"` + `label`), UI Smart scan button generating 3–6 candidate encodings from the displayed value,
   candidate group cards with per-group changed counts/history, Refresh values + quick refine + Undo across all

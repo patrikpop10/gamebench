@@ -21,6 +21,7 @@ import {
   type SnapshotListResponse,
   type SnapshotSaveResponse,
 } from "../lib/bridge";
+import { nav } from "../lib/navigation";
 
 const VALUE_TYPES: ScannerValueType[] = [
   "U8",
@@ -1284,7 +1285,11 @@ onMounted(async () => {
 
   await Promise.all([loadProcesses(), loadSnapshots()]);
   refreshTimer = window.setInterval(() => {
-    if (!busy.value && document.visibilityState === "visible") {
+    if (
+      nav.activeView === "scanner" &&
+      !busy.value &&
+      document.visibilityState === "visible"
+    ) {
       void loadProcesses(true);
     }
   }, 5000);

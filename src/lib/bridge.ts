@@ -412,3 +412,28 @@ export interface ScannerMultiScanResponse {
   elapsedMs: number;
   groups: ScannerScanGroup[];
 }
+
+export interface DecompilerBinaryCandidate {
+  path: string;
+  name: string;
+  relativePath: string;
+  source: string;
+  kind: "managed" | "native" | string;
+  isManaged: boolean;
+  sizeBytes: number;
+}
+
+export interface DecompilerDiscoveryResponse {
+  pid: number;
+  name: string;
+  displayName: string;
+  kind: string;
+  executable: string;
+  workingDirectory: string;
+  gameDirectory: string;
+  managedDirectory: string;
+  il2cppLikely: boolean;
+  managedCount: number;
+  nativeCount: number;
+  candidates: DecompilerBinaryCandidate[];
+}

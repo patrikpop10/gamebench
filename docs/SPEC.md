@@ -585,7 +585,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   exact original bytes/hash and original behavior (`13`); invalid source leaves file untouched; external
   `System.Math` imports remap fine; journal listing skips corrupt lines. Existing table test now also asserts
   link → save → load preserves `linkedMethod` and `unlink` clears it. Totals at M4: 20 engine + 12 backend = 32
-  tests; M2.1 scanner usability + process picker + percent/range + smart scan adds 2 engine + 5 backend → 39 total, Debug + Release green.
+  tests; M2.1 scanner usability + process picker + percent/range + smart scan adds 2 engine + 5 backend, and M4.1 discovery adds 2 backend → 41 total, Debug + Release green.
 
 **Honest gaps / deviations**
 
@@ -607,3 +607,22 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   tokens, so after a game update tokens/paths may need relinking.
 - Compilation runs in-process in the backend with Roslyn caches loaded on first use (startup/compile latency grows
   vs M3); no separate compile helper process yet. Bundle size increases due to Roslyn + Mono.Cecil dependencies.
+
+**M4.1 process-linked binary discovery + persistent tab views (done in v0.5.1)**
+
+- Backend `BinaryDiscovery` / `decompiler.discover` (`pid`): resolves `/proc/<pid>/exe` and `/proc/<pid>/cwd`,
+  scans the game directory (top-level `.dll`/`.exe`/`.so`), `*_Data/Managed` folders (game assemblies ranked first:
+  `Assembly-CSharp.dll`, `Assembly-CSharp-firstpass.dll`, other `Assembly-*`), and `/proc/<pid>/maps` paths for
+  `.dll`/`.exe` + game-directory `.so`; probes `.dll`/`.exe` candidates with `ManagedAssembly.Open` into
+  `managed`/`native`; detects IL2CPP via `GameAssembly.so` or `*_Data/il2cpp_data` (`il2cppLikely`); returns
+  executable/game/managed folders and candidate `{path,name,relativePath,source,kind,isManaged,sizeBytes}`. Reuses
+  scanner display-name/kind classifiers. Errors on missing process. Native ELF files are listed but not opened by the
+  managed decompiler (M5 native milestone); Proton/Wine game roots are not resolved from a Wine process exe yet.
+- Frontend Decompiler: **Open from a running game** card (process filter/select, hidden launcher helpers, Find game
+  binaries, candidate rows with managed/native chip; managed Open loads into existing workbench); IL2CPP/native
+  notice explains why Go Next has no `Managed/*.dll`; manual path fallback retained.
+- App tabs remain mounted (`v-show`) instead of `v-if` unmount, preserving Scanner selected/attached process + scan
+  session/hits, Decompiler loaded assembly/discovery, Watchlist state across tab switches; Scanner/Watchlist polls
+  check the active tab.
+- Tests: `Discover_CurrentProcess_ReturnsExecutableAndCandidates`, `CollectCandidates_FindsManagedGameAssembliesAndIl2CppMarkers`
+  (temp Mono-style + IL2CPP-style game folders); totals 22 engine + 19 backend = 41 tests.

@@ -9,6 +9,7 @@ internal static class DecompilerHandlers
     public static void Register(BridgeRouter router, DecompilerService decompiler, PatchService patch)
     {
         router
+            .On("decompiler.discover", p => BinaryDiscovery.Discover(RequireInt(p, "pid")))
             .On("decompiler.load", p => decompiler.Load(RequireString(p, "path")))
             .On("decompiler.types", p => decompiler.Types(
                 assemblyId: RequireString(p, "assemblyId"),

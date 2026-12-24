@@ -156,7 +156,7 @@ onBeforeUnmount(() => {
       </button>
     </nav>
 
-    <template v-if="nav.activeView === 'bridge'">
+    <div v-show="nav.activeView === 'bridge'" class="bridge-view">
     <header class="hero">
       <div>
         <p class="eyebrow">GameBench · M0 bridge</p>
@@ -278,11 +278,11 @@ onBeforeUnmount(() => {
       <code>onEvent&lt;T&gt;(name, handler)</code> · add handlers in
       <code>src-dotnet/GameBench.Backend/BackendHandlers.cs</code>
     </footer>
-    </template>
+    </div>
 
-    <ScannerView v-else-if="nav.activeView === 'scanner'" />
-    <WatchlistView v-else-if="nav.activeView === 'watchlist'" />
-    <DecompilerView v-else />
+    <ScannerView v-show="nav.activeView === 'scanner'" />
+    <WatchlistView v-show="nav.activeView === 'watchlist'" />
+    <DecompilerView v-show="nav.activeView === 'decompiler'" />
   </main>
 </template>
 

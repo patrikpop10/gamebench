@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using GameBench.Engine;
 using TauriCSharpBridge;
 using Xunit;
 
@@ -116,6 +117,87 @@ public class DecompilerHandlerTests
                 ["methodToken"] = "nonsense",
             }, "Invalid token");
             OkData("decompiler.close", new JsonObject { ["assemblyId"] = assemblyId });
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Discover_CurrentProcess_ReturnsExecutableAndCandidates()
+    {
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        JsonObject discovery = OkData("decompiler.discover", new JsonObject
+        {
+            ["pid"] = Environment.ProcessId,
+        });
+
+        Assert.Equal(Environment.ProcessId, discovery["pid"]!.GetValue<int>());
+        Assert.False(string.IsNullOrWhiteSpace(discovery["displayName"]!.GetValue<string>()));
+        string executable = discovery["executable"]!.GetValue<string>();
+        Assert.False(string.IsNullOrEmpty(executable));
+        Assert.True(File.Exists(executable));
+        JsonArray candidates = discovery["candidates"]!.AsArray();
+        Assert.NotEmpty(candidates);
+        Assert.Contains(
+            candidates,
+            candidate => candidate?["path"]?.GetValue<string>() == executable &&
+                         candidate?["source"]?.GetValue<string>() == "process executable");
+
+        ErrorResponse("decompiler.discover", new JsonObject { ["pid"] = 999_999_999 }, "does not exist");
+    }
+
+    [Fact]
+    public void CollectCandidates_FindsManagedGameAssembliesAndIl2CppMarkers()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "gamebench-discover-" + Guid.NewGuid().ToString("N"));
+        string monoDir = Path.Combine(dir, "mono-game");
+        string managedDir = Path.Combine(monoDir, "Demo_Data", "Managed");
+        Directory.CreateDirectory(managedDir);
+        string fixture = FindFixtureAssembly();
+        string assemblyCSharp = Path.Combine(managedDir, "Assembly-CSharp.dll");
+        File.Copy(fixture, assemblyCSharp);
+        File.Copy(fixture, Path.Combine(managedDir, "Other.dll"));
+        string launcher = Path.Combine(monoDir, "Demo.x86_64");
+        File.WriteAllBytes(launcher, [0x7F, 0x45, 0x4C, 0x46]);
+        string mappedDll = Path.Combine(monoDir, "mapped.dll");
+        File.Copy(fixture, mappedDll);
+        try
+        {
+            var regions = new List<MemoryRegion>
+            {
+                new(0x1000, 0x2000, "r--p", 0, mappedDll),
+                new(0x2000, 0x3000, "r-xp", 0, launcher),
+            };
+            var (candidates, il2cpp, managedDirectory) =
+                BinaryDiscovery.CollectCandidates(launcher, monoDir, regions);
+
+            Assert.False(il2cpp);
+            Assert.Equal(managedDir, managedDirectory);
+            Assert.Equal(launcher, candidates[0].Path);
+            Assert.False(candidates[0].IsManaged);
+            DiscoveredBinary firstManaged = candidates.First(c => c.IsManaged);
+            Assert.Equal("Assembly-CSharp.dll", firstManaged.Name);
+            Assert.Equal("managed folder", firstManaged.Source);
+            Assert.Contains(candidates, c => c.Name == "Other.dll" && c.IsManaged);
+            Assert.Contains(candidates, c => c.Name == "mapped.dll" && c.IsManaged &&
+                                             c.Source == "process mapping");
+
+            string il2cppDir = Path.Combine(dir, "il2cpp-game");
+            string dataDir = Path.Combine(il2cppDir, "Demo_Data");
+            Directory.CreateDirectory(Path.Combine(dataDir, "il2cpp_data"));
+            string il2cppLauncher = Path.Combine(il2cppDir, "Demo.x86_64");
+            File.WriteAllBytes(il2cppLauncher, [0x7F, 0x45, 0x4C, 0x46]);
+            string gameAssembly = Path.Combine(il2cppDir, "GameAssembly.so");
+            File.WriteAllBytes(gameAssembly, [0x7F, 0x45, 0x4C, 0x46]);
+            var (il2cppCandidates, il2cppFlag, il2cppManagedDir) =
+                BinaryDiscovery.CollectCandidates(il2cppLauncher, il2cppDir, []);
+
+            Assert.True(il2cppFlag);
+            Assert.Null(il2cppManagedDir);
+            Assert.Contains(il2cppCandidates, c => c.Name == "GameAssembly.so" && !c.IsManaged);
+            Assert.DoesNotContain(il2cppCandidates, c => c.IsManaged);
         }
         finally
         {

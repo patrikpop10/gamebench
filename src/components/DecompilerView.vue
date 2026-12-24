@@ -5,7 +5,9 @@ import {
   type ApplyPatchResponse,
   type CompilePreviewResponse,
   type DecompilerAssemblyInfo,
+  type DecompilerBinaryCandidate,
   type DecompilerDecompileResponse,
+  type DecompilerDiscoveryResponse,
   type DecompilerLoadResponse,
   type DecompilerMethodSearchHit,
   type DecompilerSearchResponse,
@@ -18,6 +20,7 @@ import {
   type PatchRecord,
   type PatchesResponse,
   type RevertPatchResponse,
+  type ScannerProcess,
   type WatchItem,
   type WatchResponse,
 } from "../lib/bridge";
@@ -28,6 +31,17 @@ const openBusy = ref(false);
 const openError = ref("");
 const assemblyId = ref<string | null>(null);
 const assemblyInfo = ref<DecompilerAssemblyInfo | null>(null);
+
+// Running-game discovery: resolve the process executable, game folder, Managed assemblies and maps.
+const gameProcesses = ref<ScannerProcess[]>([]);
+const gameProcessFilter = ref("");
+const gameShowLaunchers = ref(false);
+const gameSelectedPid = ref<number | null>(null);
+const gameProcessesBusy = ref(false);
+const gameProcessError = ref("");
+const discovery = ref<DecompilerDiscoveryResponse | null>(null);
+const discoverBusy = ref(false);
+const discoverError = ref("");
 
 const types = ref<ManagedTypeSummary[]>([]);
 const typeTotal = ref(0);
@@ -86,11 +100,123 @@ const busy = computed(
     compileBusy.value ||
     applyBusy.value ||
     patchesBusy.value ||
-    revertBusy.value !== null,
+    revertBusy.value !== null ||
+    gameProcessesBusy.value ||
+    discoverBusy.value,
 );
+
+const gameMatchingProcesses = computed(() => {
+  const query = gameProcessFilter.value.trim().toLowerCase();
+  if (!query) return gameProcesses.value;
+  return gameProcesses.value.filter(
+    (p) =>
+      p.name.toLowerCase().includes(query) ||
+      (p.displayName ?? "").toLowerCase().includes(query) ||
+      (p.executable ?? "").toLowerCase().includes(query) ||
+      String(p.pid).includes(query) ||
+      p.cmdline.toLowerCase().includes(query),
+  );
+});
+
+const gameHiddenLauncherCount = computed(() =>
+  gameShowLaunchers.value
+    ? 0
+    : gameMatchingProcesses.value.filter((p) => p.kind === "launcher").length,
+);
+
+const gameVisibleProcesses = computed(() => {
+  const visible = gameShowLaunchers.value
+    ? gameMatchingProcesses.value
+    : gameMatchingProcesses.value.filter((p) => p.kind !== "launcher");
+  const rank: Record<string, number> = { game: 0, process: 1, launcher: 2 };
+  return [...visible].sort((a, b) => {
+    const byKind = (rank[a.kind ?? "process"] ?? 1) - (rank[b.kind ?? "process"] ?? 1);
+    if (byKind !== 0) return byKind;
+    const byName = (a.displayName ?? a.name).localeCompare(b.displayName ?? b.name, undefined, {
+      sensitivity: "base",
+    });
+    return byName !== 0 ? byName : a.pid - b.pid;
+  });
+});
+
+watch(gameVisibleProcesses, (visible) => {
+  if (!visible.length) return;
+  if (
+    gameSelectedPid.value === null ||
+    !visible.some((p) => p.pid === gameSelectedPid.value)
+  ) {
+    gameSelectedPid.value = visible[0]?.pid ?? null;
+  }
+});
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB"];
+  let value = bytes;
+  let unit = -1;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
+}
+
+function gameProcessLabel(p: ScannerProcess): string {
+  const tag =
+    p.kind === "game"
+      ? "[likely game] "
+      : p.kind === "launcher"
+        ? "[launcher/helper] "
+        : "";
+  const shown = p.displayName || p.name;
+  const alias = p.displayName && p.displayName !== p.name ? ` (${p.name})` : "";
+  const cmd = p.cmdline ? ` · ${p.cmdline.length > 90 ? `${p.cmdline.slice(0, 89)}…` : p.cmdline}` : "";
+  return `${tag}${shown} · pid ${p.pid}${alias}${cmd}`;
+}
+
+async function loadGameProcesses(): Promise<void> {
+  gameProcessesBusy.value = true;
+  gameProcessError.value = "";
+  try {
+    const response = await call<{ processes: ScannerProcess[] }>("scanner.processes");
+    gameProcesses.value = response.processes;
+    if (
+      gameSelectedPid.value !== null &&
+      !gameProcesses.value.some((p) => p.pid === gameSelectedPid.value)
+    ) {
+      gameSelectedPid.value = null;
+    }
+  } catch (error) {
+    gameProcessError.value = errorMessage(error);
+  } finally {
+    gameProcessesBusy.value = false;
+  }
+}
+
+async function discoverGame(): Promise<void> {
+  if (gameSelectedPid.value === null) return;
+  discoverBusy.value = true;
+  discoverError.value = "";
+  try {
+    discovery.value = await call<DecompilerDiscoveryResponse>(
+      "decompiler.discover",
+      { pid: gameSelectedPid.value },
+    );
+  } catch (error) {
+    discovery.value = null;
+    discoverError.value = errorMessage(error);
+  } finally {
+    discoverBusy.value = false;
+  }
+}
+
+function openDiscoveredBinary(candidate: DecompilerBinaryCandidate): void {
+  if (!candidate.isManaged || busy.value) return;
+  void openAssembly(candidate.path);
 }
 
 function resetMethodAux(): void {
@@ -477,6 +603,7 @@ function formatMethodLabel(method: ManagedMethodInfo): string {
 
 onMounted(() => {
   void consumeNavigationRequest();
+  void loadGameProcesses();
 });
 
 watch(
@@ -511,6 +638,144 @@ onBeforeUnmount(() => {
     </header>
 
     <article class="card assembly-card">
+      <div class="game-source">
+        <div class="game-source-head">
+          <div>
+            <h3>Open from a running game</h3>
+            <p class="muted game-source-lede">
+              Pick the game process instead of remembering paths: GameBench resolves
+              its executable, game folder, mapped DLL/EXE files and Unity
+              <code>Managed</code> folder, then probes each candidate for managed
+              .NET metadata. Click a managed assembly to open it here.
+            </p>
+          </div>
+          <button
+            class="ghost small"
+            :disabled="busy || gameProcessesBusy"
+            @click="loadGameProcesses"
+          >
+            {{ gameProcessesBusy ? "Loading…" : "Refresh processes" }}
+          </button>
+        </div>
+
+        <div class="game-process-row">
+          <div class="grow">
+            <label class="field" for="decompiler-process-filter">Process filter</label>
+            <input
+              id="decompiler-process-filter"
+              v-model="gameProcessFilter"
+              type="text"
+              placeholder="game name, pid or executable"
+              :disabled="busy"
+              spellcheck="false"
+            />
+          </div>
+          <div class="game-process-select">
+            <label class="field" for="decompiler-process-select">Game process</label>
+            <select id="decompiler-process-select" v-model="gameSelectedPid" :disabled="busy">
+              <option
+                v-for="proc in gameVisibleProcesses"
+                :key="proc.pid"
+                :value="proc.pid"
+                :title="proc.cmdline || proc.name"
+              >
+                {{ gameProcessLabel(proc) }}
+              </option>
+            </select>
+          </div>
+          <button
+            class="primary"
+            :disabled="busy || gameSelectedPid === null"
+            @click="discoverGame"
+          >
+            {{ discoverBusy ? "Scanning game files…" : "Find game binaries" }}
+          </button>
+        </div>
+        <label class="toggle-row">
+          <input v-model="gameShowLaunchers" type="checkbox" />
+          <span>
+            Show launcher helpers
+            <span v-if="gameHiddenLauncherCount" class="muted">
+              ({{ gameHiddenLauncherCount }} hidden — Steam reaper, pressure-vessel, …)
+            </span>
+          </span>
+        </label>
+        <p v-if="gameProcessError" class="error">{{ gameProcessError }}</p>
+        <p v-if="discoverError" class="error">{{ discoverError }}</p>
+
+        <div v-if="discovery" class="discovery-box">
+          <div class="discovery-summary">
+            <div>
+              <strong>{{ discovery.displayName }}</strong>
+              <span class="muted"> · pid {{ discovery.pid }} · {{ discovery.kind }}</span>
+            </div>
+            <div class="muted mono discovery-path">
+              exe: {{ discovery.executable || "(unknown)" }}
+            </div>
+            <div v-if="discovery.gameDirectory" class="muted mono discovery-path">
+              game folder: {{ discovery.gameDirectory }}
+            </div>
+            <div v-if="discovery.managedDirectory" class="muted mono discovery-path">
+              managed folder: {{ discovery.managedDirectory }}
+            </div>
+          </div>
+          <p v-if="discovery.il2cppLikely" class="warn-banner">
+            <strong>Unity IL2CPP / native runtime detected.</strong>
+            This game has no managed .NET <code>Managed/*.dll</code> folder — it uses
+            <code>GameAssembly.so</code> + <code>il2cpp_data</code>. The managed
+            decompiler can only inspect .NET PE assemblies; native ELF decompilation
+            is the next (M5) milestone. Native files are still listed below so you
+            can see what the running process is using.
+          </p>
+          <p v-else-if="discovery.managedCount === 0" class="muted hint">
+            No managed .NET assemblies were found for this process. If this is a
+            Mono/Unity game, make sure it has finished loading and check that its
+            <code>*_Data/Managed</code> folder is readable; native files are listed
+            below.
+          </p>
+          <div v-if="discovery.candidates.length" class="candidate-list">
+            <div
+              v-for="candidate in discovery.candidates"
+              :key="candidate.path"
+              class="candidate-row"
+            >
+              <span
+                class="chip"
+                :class="candidate.isManaged ? 'chip-ok' : 'chip-warn'"
+              >
+                {{ candidate.isManaged ? "managed .NET" : "native" }}
+              </span>
+              <div class="candidate-main">
+                <div class="mono candidate-name">{{ candidate.name }}</div>
+                <div class="muted candidate-meta">
+                  {{ candidate.source }} · {{ formatFileSize(candidate.sizeBytes) }}
+                  <template v-if="candidate.relativePath"> · {{ candidate.relativePath }}</template>
+                </div>
+                <div class="muted mono candidate-path">{{ candidate.path }}</div>
+              </div>
+              <button
+                v-if="candidate.isManaged"
+                class="small primary"
+                :disabled="busy"
+                @click="openDiscoveredBinary(candidate)"
+              >
+                Open
+              </button>
+              <button
+                v-else
+                class="small ghost"
+                disabled
+                title="Managed decompiler supports .NET PE assemblies; native ELF analysis is planned for M5"
+              >
+                Native (M5)
+              </button>
+            </div>
+          </div>
+          <p v-else class="muted">No DLL, EXE or native runtime candidates found.</p>
+        </div>
+      </div>
+
+      <p class="muted hint manual-hint">Or open a local assembly path manually:</p>
       <div class="open-row">
         <div class="grow">
           <label class="field" for="assembly-path">Assembly path</label>
@@ -1015,6 +1280,130 @@ onBeforeUnmount(() => {
 
 .assembly-card {
   margin-bottom: 18px;
+}
+
+.game-source {
+  padding-bottom: 14px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.game-source-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.game-source-head h3 {
+  margin: 0 0 4px;
+}
+
+.game-source-lede {
+  margin: 0;
+  max-width: 700px;
+  font-size: 0.84rem;
+}
+
+.game-process-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.game-process-select {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.game-process-select select {
+  min-height: 0;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.8rem;
+  color: #52607a;
+  cursor: pointer;
+}
+
+.toggle-row input[type="checkbox"] {
+  width: auto;
+  margin: 2px 0 0;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
+.discovery-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(79, 110, 247, 0.26);
+  border-radius: 10px;
+  background: rgba(79, 110, 247, 0.05);
+}
+
+.discovery-summary {
+  font-size: 0.84rem;
+  display: grid;
+  gap: 2px;
+}
+
+.discovery-path,
+.candidate-path {
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+
+.candidate-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.candidate-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.candidate-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.candidate-name {
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.candidate-meta {
+  margin-top: 2px;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+
+.warn-banner {
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  border-radius: 9px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #92400e;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.manual-hint {
+  margin: 8px 0 0;
 }
 
 .open-row,

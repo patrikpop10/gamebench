@@ -12,10 +12,11 @@ C-like decompiler subset with IL listing, intra-assembly callers/xrefs, Decompil
 compile → apply** (Roslyn C# method compilation against a generated type stub, Mono.Cecil method-body patching,
 atomic DLL replace with backups + append-only patch journal + guarded revert, patch history UI) and **decompiled
 ↔ live memory links** (link a watched address to a method; saved tables keep the link; jump Watchlist → Decompiler).
-Scanner usability: writable-only scans, per-hit region labels, live Refresh values with changed-row highlighting, quick
-refine buttons, refine undo history, prefilled exact values, and a cleaner process picker (likely games sorted to the
-top, executable display names for Unity/truncated comms, Steam/Proton launcher helpers hidden by default).
-M5+ (native decompiler/patch) remain planned.
+Scanner usability: smart multi-type scans with candidate groups, writable-only scans, per-hit region labels, live
+Refresh values, quick refine/undo, range/percentage helpers, and a cleaner process picker. Decompiler: Open from a
+running game discovers its executable, game folder, mapped DLL/EXE files and Unity `Managed` assemblies automatically
+(and flags IL2CPP/native games); tab views stay mounted so switching tabs keeps the attached process, scan results,
+and loaded assembly. M5+ (native decompiler/patch) remain planned.
 
 ## What is in this repo
 
@@ -49,13 +50,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.5.0`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.5.1`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.5.0 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.5.1 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -160,6 +161,7 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 | `watch.list` / `add` / `setValue` / `freeze` / `undo` / `remove` / `clear` | live watchlist with undo journal + freeze loop |
 | `watch.linkMethod` / `watch.unlinkMethod` | link a watched address to a decompiled assembly method (stored in watch item + saved tables) |
 | `tables.list` / `save` / `load` / `delete` | local saved watchlist tables |
+| `decompiler.discover` | inspect a running game (`pid`): executable, game folder, mapped/game-folder DLL/EXE/native candidates, `Managed` folder, managed probes, `il2cppLikely` |
 | `decompiler.load` / `close` | open/close a local managed .NET assembly (`path`) -> `assemblyId` + info |
 | `decompiler.types` / `search` | paginated/filtered type summaries; search types + methods by name |
 | `decompiler.type` | fields + methods of a type (`typeToken`) |
@@ -182,7 +184,7 @@ snapshots are binary `GBS1` files with CRC32 validation under `.../snapshots/` (
 Snapshots/diff require a numeric scan session and read the live value of each hit at save time. Pointer scan checks
 8-byte aligned words in writable readable regions (depth 1–8, maxResults ≤ 500, cancellable; progress kind `pointer`).
 
-**M2.1 scanner usability (v0.4.1/v0.5.0):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
+**M2.1 scanner usability (v0.4.1–v0.5.0):** `scanner.scan` accepts `scope` (`WritableOnly` default in the UI for mutable
 values; `AllReadable` for read-only strings/patterns) and every hit carries a `region` label from `/proc/<pid>/maps`.
 `scanner.refreshValues` re-reads live values for numeric hits, updates their stored baseline, and reports
 `changedCount`/`unreadableCount`; the UI highlights changed rows and feeds directly into a Changed/Increased/Decreased
@@ -206,11 +208,20 @@ Process discovery now resolves argv[0] (`executable`), gives a friendlier `displ
 first visible match when filtering. Refresh/undo physically read/restore scan state only; they never write game
 memory.
 
+**Decompiler process discovery + persistent tabs (v0.5.1):** the Decompiler tab's **Open from a running game** picker
+lists processes (likely games first, launcher helpers hidden), calls `decompiler.discover`, and shows the process
+executable, game folder, mapped/game-folder DLL/EXE + native runtime files, and `*_Data/Managed/*.dll` candidates with
+a managed-probe chip. Managed candidates open with one click; native files are listed with the IL2CPP/native notice
+(Go Next is IL2CPP: `GameAssembly.so` + `il2cpp_data`, no managed DLLs; native ELF decompilation is M5). Tab views use
+`v-show` instead of unmounting, so switching tabs preserves the attached process, scan results, watchlist/selected
+rows and loaded assembly. Tests: 2 new backend discovery tests (current-process discovery + managed/IL2CPP candidate
+collection); 22 engine + 19 backend = 41.
+
 ## Tests / checks
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 22 engine tests + 17 backend handler tests = 39
+dotnet test GameBench.slnx             # 22 engine tests + 19 backend handler tests = 41
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh

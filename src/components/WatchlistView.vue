@@ -6,7 +6,7 @@ import {
   type WatchItem,
   type WatchResponse,
 } from "../lib/bridge";
-import { openDecompilerMethod } from "../lib/navigation";
+import { nav, openDecompilerMethod } from "../lib/navigation";
 
 const watches = ref<WatchItem[]>([]);
 const undoCount = ref(0);
@@ -216,7 +216,11 @@ async function deleteTable(name: string): Promise<void> {
 onMounted(async () => {
   await Promise.all([loadWatches(), loadTables()]);
   refreshTimer = window.setInterval(() => {
-    if (!busy.value && document.visibilityState === "visible") {
+    if (
+      nav.activeView === "watchlist" &&
+      !busy.value &&
+      document.visibilityState === "visible"
+    ) {
       void loadWatches(true);
     }
   }, 1000);
