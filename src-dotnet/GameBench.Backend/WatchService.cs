@@ -298,6 +298,16 @@ internal sealed class WatchService : IDisposable
         }
     }
 
+    public JsonObject SetNotes(string id, string? notes)
+    {
+        lock (_gate)
+        {
+            WatchItem item = FindItem(id);
+            item.Notes = (notes ?? "").Trim();
+            return BuildResponse(item);
+        }
+    }
+
     public JsonObject LinkMethod(
         string id,
         string assemblyName,

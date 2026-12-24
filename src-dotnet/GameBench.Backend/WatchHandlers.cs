@@ -19,6 +19,9 @@ internal static class WatchHandlers
             .On("watch.setValue", p => watch.SetValue(
                 id: RequireString(p, "id"),
                 valueText: RequireString(p, "value")))
+            .On("watch.setNotes", p => watch.SetNotes(
+                id: RequireString(p, "id"),
+                notes: OptionalString(p, "notes")))
             .On("watch.freeze", p => watch.Freeze(
                 id: RequireString(p, "id"),
                 enabled: RequireBool(p, "enabled"),

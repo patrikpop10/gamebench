@@ -81,81 +81,80 @@ and is still covered by backend handler tests and the standalone `../tauri-cshar
 
 ## 4. Use the memory scanner tab
 
-1. Switch to **Memory scanner** in the top tabs.
-2. **Process**: `Refresh list` loads local Linux processes. Likely games (Steam `/steamapps/common/` paths,
-   Unity processes) are sorted to the top and tagged `[likely game]`; filtering matches display name, executable,
-   command line and pid, and auto-selects the first visible match. The real executable is shown as the display name
-   when comm is truncated/thread-like (for example Unity's `Unity Main Thre` becomes `Go Next.x86_64`). Steam/Proton
-   launcher helpers (`reaper`, `pressure-vessel`, `srt-bwrap`, `pv-adverb`, `steam-runtime-*`) are hidden by default
-   because their command lines also contain the game path — tick **Show launcher helpers** if needed. Pick a process
-   and press `Attach`; the summary shows readable region count and readable bytes, with errors inline.
-3. **Scan**: choose a value type (`U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
-   `BytePattern`), a **Memory scope**, enter a value and `Max hits` (default 50,000, capped at 100,000).
-   - **Smart scan (recommended for numbers)**: type the displayed value once (e.g. `35` or `37%`), press
-     **Smart scan (N encodings)**. GameBench scans all plausible storage candidates as separate labeled groups:
-     raw `int`/`float`/`double`, plus percentage interpretations (`int` 0..100, `float`/`double` 0..1 ranges, scaled
-     `int×100`). Each group keeps its own session/hits/history. Change the value in-game, press **Refresh values**:
-     every group is refreshed and groups whose hits changed show a green `N changed` badge; the group with changed
-     hits is the right encoding. **Focused group cards** in Results switch the table/actions; clicking a card lets
-     you inspect hits, watch addresses, pointer scan or refine just that group. Quick refine buttons while groups
-     are shown apply to **all groups** (`Changed`/`Unchanged`/`Increased`/`Decreased`); **Undo refine all groups**
-     restores the prior step in every group. Press `Scan current type only` for a single-type scan.
-   - `37%` / percentage helper buttons also still run one candidate immediately if you prefer.
-   - **Writable only** (default) scans heap/stack/writable data and skips executable/read-only mappings; this
-     removes most false hits for mutable values (health, ammo, gold, timers). Switch to **All readable memory**
-     when searching for string constants or patterns in read-only data.
+1. GameBench opens on **Memory scanner**.
+2. **Choose your game**: `Refresh` loads local Linux processes (the list also refreshes every 5 seconds). Likely
+   games (Steam `/steamapps/common/` paths, Unity processes) sort first and are tagged `[likely game]`; filtering
+   matches display name, executable, command line and pid, and auto-selects the first visible match. Steam/Proton
+   launcher helpers (`reaper`, `pressure-vessel`, `srt-bwrap`, `pv-adverb`, `steam-runtime-*`) are hidden by
+   default — tick **Show launcher helpers** if needed. **Choosing a process attaches automatically** and shows
+   `✓ Memory access OK` with region/byte counts; **Re-check access** repeats the probe.
+3. **Find a value**: type what you see in the game into one box — a number (`100`), percentage (`37%`), range
+   (`36.5..37.5`), text (`PlayerName`) or hex byte pattern (`48 8B ? 05`) — and press **Find value** (or Enter).
+   GameBench detects the format, memory scope and plausible storage types automatically (shown as plain-language
+   chips, e.g. whole number / 32-bit decimal / percent variants, or UTF-8/UTF-16 text; numbers scan writable memory
+   by default, text/patterns scan all readable memory). No value-type or scope knowledge is required.
+   - **Advanced scan options** (collapsed) still expose manual value type, memory scope, `Max hits` (default 50,000,
+     capped at 100,000), typed `Scan as … only`, and one-click percentage helpers (`int`, `float range`,
+     `double range`, `int×100`).
    - Numeric values accept a plain value (`37`), percent syntax (`37%` → `37` for integer types or `0.37` for
      F32/F64), or an inclusive **range** (`36.5..37.5`, `36..38`) for rounded/sliding values. Range scans check every
      byte offset so they are slower than exact SIMD scans; keep ranges narrow.
-   - **Percentages**: when the Value field is numeric between 0 and 100 (or a typed `37%`), the **percentage helper**
-     row offers one-click scans: `int 37` (U32/I32), `float 0.365..0.375` (F32 0..1 with display-rounding range),
-     `double 0.365..0.375` (F64), and `int×100 3700` (scaled integer 0..10000). Pick the one that changes when you
-     alter the percentage in-game; then use `Refresh values` + `Changed`/`Increased` as usual.
+   - **Writable only** (default for numbers) skips executable/read-only memory, removing most false hits for mutable
+     values (health, ammo, gold, timers). Use **All readable memory** for string constants or patterns (automatic
+     for detected text/byte patterns).
    - Byte patterns accept hex tokens separated by spaces with wildcards: `DE AD ?? EF`, `48 8B ? 05`.
    - A progress bar streams `scanner.progress` events; `Cancel` calls `scanner.cancel` for the running
      `operationId`.
-   - The results panel shows address, **Region** (process mapping path or `anon (perms)`), value and actions; when
-     `hitCount` exceeds the initial preview, use `Load more` (`scanner.page`) to append pages. The header also shows
-     which process was actually scanned (e.g. `Go Next.x86_64 (pid 440405)`); a launcher helper produces a warning.
-   - If the scan reports **capped (truncated)**, the initial hit list stopped at `Max hits` and addresses beyond the
-     cap were never stored — refining cannot recover them. Use **Set Max hits to 100,000**, or scan for a rarer
-     value, then press **Scan memory** again. Common values like `35` often need this; the UI now shows a warning
-     whenever the initial scan (not just the last refine) was capped.
-   - Refining to **0 candidates** shows a checklist: undo the refine and rescan with a higher Max hits; verify the
-     scanned process header is the `[likely game]` pid (not `reaper`/launcher helper); try another type
-     (`U32`/`I32` for ints, `F32`/`F64` for floats) or **Exact** against the new known value; or rescan if the save
+   - A dismissible **Quick start** card at the top summarises the workflow (dismissal is remembered locally).
+4. **Change it in the game**: each candidate storage type keeps its own session/hits/history. Switch to the game,
+   change the value (spend gold, take damage, pause a timer), then press the prominent
+   **I changed it — narrow down** button — it applies `Changed` across every candidate type and focuses the most
+   narrowed-down type. If you know the new value shown in the game, type it in **New value shown in the game** and
+   press **Use new value** instead (`Exact` across all candidate types). Repeat until only a few addresses remain.
+   - **Check live values** re-reads every numeric hit (`scanner.refreshValues`) without discarding addresses,
+     updates the baseline, and highlights changed rows in green. **Undo refine** steps back (up to 20 steps per
+     session; across all types with `Undo refine (all types)`).
+   - **Advanced refine options** (collapsed) still expose `Unchanged`, `Increased`, `Decreased`, per-type quick
+     refine, compare-mode selection, and manual `Refine hits`.
+   - The results table shows address, **Region** (process mapping path or `anon (perms)`), value and actions, with
+     a filter box and **Changed only** toggle over loaded rows; when `hitCount` exceeds the preview use `Load more`
+     (`scanner.page`) to append pages. The header shows which process was scanned; a launcher helper warns.
+   - **Watch** on a result row adds it to the Watchlist and the confirmation has an **Open Watchlist** button. The
+     watched row starts with a generated label you can rename.
+5. **Typical loop**: scan for a known current value (e.g. health = 100), change it in the game, press
+   **I changed it — narrow down** (or enter the new value), repeat; use **Check live values** to see which
+   addresses move, or take a snapshot and diff before/after. Once a small address list remains, use **Watch**,
+   pointer scan, or snapshots.
+   - **Capped (truncated) scans:** if the initial scan hit `Max hits`, addresses beyond the cap were never stored,
+     so refining cannot recover them. Use **Set Max hits to 100,000** (opens advanced options) or scan for a rarer
+     value, then press **Find value** again. Common values like `35` often need this.
+   - **0 candidates left** shows a checklist: undo the refine and raise Max hits; verify the scanned process is the
+     `[likely game]` pid; use the new-value box or Advanced scan options for another type; rescan if the save
      reloaded/moved the object.
-4. **See live movement / refine**: with an active session, change the value in-game and press **Refresh values**
-   in the Results card. This re-reads every numeric hit (`scanner.refreshValues`), updates the stored baseline, shows
-   how many values changed, and highlights changed rows in green. Refresh never discards addresses or writes memory.
-   - Use the **Quick refine** buttons (`Changed`, `Unchanged`, `Increased`, `Decreased`) to keep candidates that
-     moved (or stayed) relative to the stored baseline; these need a numeric scan. For a known new value choose
-     **Exact** in the Compare mode select (pre-filled with the last scanned value), edit it and press `Refine hits`.
-   - **Undo refine** restores the previous hit list/baseline and exact value (up to 20 steps per session);
-     `Clear results` releases the session.
-5. Typical workflow: scan for a known current value (e.g. health = 100), switch back to the game and get hit, press
-   **Refresh values** to see which addresses moved, click **Changed** / **Decreased**, repeat; or take a snapshot and
-   diff before/after. Once a small address list remains, use `Watch`, pointer scan, or snapshots.
    - Tip: if you don't know the current value, scan for a distinctive related number or use snapshots/diff on a
      narrower candidate set; unknown-initial-value full-memory scans are not implemented yet.
 
 ### 4.1 Watchlist tab — edit, undo, freeze, saved tables
 
-Click **Watch** on any result row to add that address to the watchlist (numeric scan types only). Open the
-**Watchlist** tab to manage it:
+Click **Watch** on any result row to add that address to the watchlist (numeric scan types only). The confirmation
+has an **Open Watchlist** button; opening the Watchlist tab immediately refreshes it.
 
+- **Address labels**: each row has an editable label input (placeholder `Add a label (e.g. Gold)`); typing a label
+  and pressing Enter or leaving the field saves it (`watch.setNotes`), and the label is included in saved tables.
 - **Current value** refreshes automatically (~1 s poll; watch item errors show next to the address).
 - **Edit**: type a value and press `Set`; every write records an undo entry. **Undo last edit** (or
   `watch.undo {id}`) restores the previous raw value and clears freeze on that item so the restored value is not
   immediately overwritten.
 - **Freeze** checkbox starts/stops a ~20 Hz background write loop that keeps the value pinned; it writes
   immediately on enable (optionally using the value you typed via `watch.freeze {id, enabled, value}`).
-- **Remove** drops an address; **Clear all** resets the watchlist + undo journal.
+- **Remove** drops an address; **Clear all** resets the watchlist + undo journal. An empty watchlist has a
+  **Go to Memory scanner** button.
 - **Saved tables**: type a name and `Save table` writes a JSON file to
   `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}/tables/`; **Load** restores entries (and tries to read
-  current values; optional PID override field for a restarted process) and **Delete** removes the file. Saves are
-  atomic (temp file + rename). A watch item linked to a decompiled method saves its assembly path/metadata tokens
-  too; linked entries show **Open in Decompiler** and **Unlink** buttons in the watch table.
+  current values) and **Delete** removes the file. Saves are atomic (temp file + rename). For a restarted process,
+  pick the running game from the **Load into which running game?** dropdown (fed by `scanner.processes`; default
+  keeps the saved PID) instead of typing a PID. A watch item linked to a decompiled method saves its
+  assembly path/metadata tokens too; linked entries show **Open in Decompiler** and **Unlink** buttons.
 
 ### 4.2 Pointer scan
 
@@ -413,17 +412,21 @@ the folder next to the executable first, then the bundled resource directory, th
 
 1. Switch to **Decompiler** in the top tabs.
 2. **Open from a running game (recommended)** — pick the game process (filter, likely games sorted first, launcher
-   helpers hidden), press **Find game binaries**. GameBench calls `decompiler.discover` and resolves the process
-   executable (`/proc/<pid>/exe`), game folder, mapped/game-folder `.dll`/`.exe`/top-level `.so` files and Unity
-   `*_Data/Managed` folders; each candidate is probed for managed .NET metadata and shown with `managed .NET` or
-   `native` chip plus source/size/relative path. Click **Open .NET** on a managed assembly, or **Open ELF** on a
-   native Linux ELF candidate (close the previous one automatically). **IL2CPP/native games** (for example Go Next:
-   `GameAssembly.so` + `il2cpp_data`, no Managed DLLs) show a clear notice and let you open `GameAssembly.so` or the
-   game executable in the Native ELF workbench below; PE native binaries (Windows `.exe`) remain M7.
-3. **Manual path fallback** — enter a local managed `.dll`/`.exe` path (for Unity Mono games, the
-   `Managed/Assembly-CSharp.dll` in the game's data folder; dev/test fixture:
-   `tests/GameBench.DecompilerFixture/bin/Debug/net11.0/GameBench.DecompilerFixture.dll`) and press **Open assembly**.
-   The card shows assembly name/version/module, type/method/field counts, full path.
+   helpers hidden). GameBench **discovers binaries automatically** when you pick a process (the list refreshes every
+   5 seconds while the tab is visible; **Refresh processes** / **Find game binaries** repeats it). Discovery calls
+   `decompiler.discover` and resolves the executable (`/proc/<pid>/exe`), game folder, mapped/game-folder
+   `.dll`/`.exe`/top-level `.so` files and Unity `*_Data/Managed` folders; each candidate is probed for managed
+   .NET metadata and shown with a `C# / .NET assembly` or `native compiled` chip plus source/size/relative path.
+   Press the highlighted **Open recommended: <file>** button for a one-click open (prefers `Assembly-CSharp.dll`
+   for managed games, `GameAssembly.so` for IL2CPP/native games, otherwise the executable or first PE), or use the
+   per-candidate **Open .NET / Open ELF / Open PE** buttons. **IL2CPP/native games** (for example Go Next:
+   `GameAssembly.so` + `il2cpp_data`, no Managed DLLs) show a clear notice and open in the Native ELF workbench.
+3. **Manual file fallback** — enter any local game file path (managed `.dll`/`.exe`, native ELF `.so`/executable,
+   or Windows PE `.exe`/`.dll`; dev/test fixture:
+   `tests/GameBench.DecompilerFixture/bin/Debug/net11.0/GameBench.DecompilerFixture.dll`) and press **Open file**.
+   GameBench detects the format automatically (`.so` → native ELF; `.dll`/`.exe` tries .NET then PE; unknown tries
+   all three) and opens the matching workbench. The card shows assembly name/version/module, type/method/field
+   counts, full path.
 4. Browse **Types** (filterable/paginated) or use **Search** to match type names and method names across the
    assembly. Clicking a type loads its fields and method list; clicking a method decompiles it.
 5. Method view shows:
@@ -432,9 +435,9 @@ the folder next to the executable first, then the bundled resource directory, th
    - **IL** table (offset `IL_xxxx`, opcode, resolved operand: branch label, string literal, type/method/field name,
      numeric value/switch targets).
 6. `Close` disposes the loaded assembly mapping. Analysis maps files read-only; no game process is required.
-7. **Native ELF workbench (M5)** — enter a Linux x86-64 executable/`.so` path (or click **Open ELF** from a
-   discovered game). The card shows file/type/machine/entry, sections/segments/symbols/relocations, imports (name +
-   PLT stub), and analysis counts. **Native functions** lists recovered functions (symbols, entry point, and call
+7. **Native ELF workbench (M5)** — open a Linux x86-64 executable/`.so` with **Open file** / **Open recommended**
+   (or **Open ELF** from a discovered game). The card shows file/type/machine/entry, sections/segments/symbols/
+   relocations, imports (name + PLT stub), and analysis counts. **Native functions** lists recovered functions (symbols, entry point, and call
    targets; filter by name/address); clicking one shows best-effort pseudo-C with `supported subset` vs
    `N approximated` chip, calls/strings, xrefs/callers, CFG block successors, and the full assembly table
    (address/bytes/instruction/note). Unsupported/unknown x86-64 encodings appear as explicit `db` rows with notes,
@@ -463,8 +466,9 @@ the folder next to the executable first, then the bundled resource directory, th
 
 ### 8.1 Native patches, live debugger, mod modules, PE (M6/M7)
 
-These panels appear in the Decompiler tab once a native ELF or PE is open (debug/mod panels appear with a native
-binary loaded; patch target can also be live process memory):
+These panels appear inside a collapsed **Advanced native tools** section once a native ELF or PE is open (debug/mod
+panels appear with a native binary loaded; patch target can also be live process memory). They are optional and
+require low-level knowledge; normal browsing works without expanding the section:
 
 - **Native patch & journal** — choose target `Open native ELF` / `Open PE file` / `Live process memory`, enter an
   address (hex VA/RVA for files, hex VA for process memory), write simple assembler (`mov eax, 42`, `ret`, `nop`,
@@ -586,4 +590,5 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   download report, `docs/PERFORMANCE.md` perf/RSS + security/robustness review; `pe_fixture.c` via clang+lld-link;
   3 new engine tests (assembler, PE parser/mapping/malformed) + 2 new backend tests (PE load/patch/revert/errors)
   → **32 engine + 26 backend = 58 tests**. Live Wine/Proton execution/patching remains M8 hardening.
+- **Address labels (`watch.setNotes`):** watchlist rows have inline editable labels (saved in tables; included in `watch.*` responses) and the table load dialog uses a running-process dropdown instead of a raw PID field. (No test-count change; added assertions inside the existing watch workflow test.)
 - **Next (M8)**: release hardening/AotSmoke standalone engine, PE live/Proton strategy, persistent caches/hot-load.

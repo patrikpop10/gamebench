@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   call,
+  type ScannerProcess,
   type TablesListResponse,
   type WatchItem,
   type WatchResponse,
@@ -11,6 +12,8 @@ import { nav, openDecompilerMethod } from "../lib/navigation";
 const watches = ref<WatchItem[]>([]);
 const undoCount = ref(0);
 const editValues = reactive<Record<string, string>>({});
+const noteValues = reactive<Record<string, string>>({});
+const noteBusyId = ref<string | null>(null);
 const loadError = ref("");
 const actionError = ref("");
 const notice = ref("");
@@ -21,6 +24,9 @@ const tables = ref<string[]>([]);
 const loadPid = ref("");
 const tableError = ref("");
 const tableNotice = ref("");
+const processes = ref<ScannerProcess[]>([]);
+const processesBusy = ref(false);
+const processesError = ref("");
 
 let refreshTimer: number | null = null;
 
@@ -31,6 +37,7 @@ function errorMessage(error: unknown): string {
 function ensureEditValues(): void {
   for (const watch of watches.value) {
     if (!(watch.id in editValues)) editValues[watch.id] = watch.value;
+    if (!(watch.id in noteValues)) noteValues[watch.id] = watch.notes ?? "";
   }
 }
 
@@ -38,8 +45,70 @@ function applyResponse(response: WatchResponse): void {
   watches.value = response.watches ?? [];
   undoCount.value = response.undoCount ?? 0;
   ensureEditValues();
-  if (response.watch) editValues[response.watch.id] = response.watch.value;
+  if (response.watch) {
+    editValues[response.watch.id] = response.watch.value;
+    noteValues[response.watch.id] = response.watch.notes ?? "";
+  }
   if (response.tables) tables.value = response.tables;
+}
+
+const tableProcesses = computed(() => {
+  const rank: Record<string, number> = { game: 0, process: 1, launcher: 2 };
+  return [...processes.value].sort((a, b) => {
+    const byKind = (rank[a.kind ?? "process"] ?? 1) - (rank[b.kind ?? "process"] ?? 1);
+    if (byKind !== 0) return byKind;
+    return (a.displayName ?? a.name).localeCompare(b.displayName ?? b.name, undefined, {
+      sensitivity: "base",
+    });
+  });
+});
+
+function tableProcessLabel(p: ScannerProcess): string {
+  const tag =
+    p.kind === "game"
+      ? "[likely game] "
+      : p.kind === "launcher"
+        ? "[launcher] "
+        : "";
+  return `${tag}${p.displayName || p.name} · pid ${p.pid}`;
+}
+
+async function loadProcesses(): Promise<void> {
+  processesBusy.value = true;
+  processesError.value = "";
+  try {
+    const response = await call<{ processes: ScannerProcess[] }>("scanner.processes");
+    processes.value = response.processes;
+    if (loadPid.value && !processes.value.some((p) => String(p.pid) === loadPid.value)) {
+      loadPid.value = "";
+    }
+  } catch (error) {
+    processesError.value = errorMessage(error);
+  } finally {
+    processesBusy.value = false;
+  }
+}
+
+async function saveNotes(watch: WatchItem): Promise<void> {
+  const notes = (noteValues[watch.id] ?? watch.notes ?? "").trim();
+  if (notes === (watch.notes ?? "")) return;
+  noteBusyId.value = watch.id;
+  actionError.value = "";
+  try {
+    const response = await call<WatchResponse>("watch.setNotes", {
+      id: watch.id,
+      notes,
+    });
+    applyResponse(response);
+    noteValues[watch.id] = response.watch?.notes ?? notes;
+    notice.value = notes
+      ? `Labeled ${watch.address} as “${notes}”`
+      : `Cleared the label for ${watch.address}`;
+  } catch (error) {
+    actionError.value = errorMessage(error);
+  } finally {
+    noteBusyId.value = null;
+  }
 }
 
 async function loadWatches(silent = false): Promise<void> {
@@ -121,6 +190,7 @@ async function removeWatch(watch: WatchItem): Promise<void> {
     });
     applyResponse(response);
     delete editValues[watch.id];
+    delete noteValues[watch.id];
     notice.value = `Removed ${watch.address}`;
   });
 }
@@ -149,6 +219,7 @@ async function clearWatches(): Promise<void> {
     const response = await call<WatchResponse>("watch.clear");
     applyResponse(response);
     for (const key of Object.keys(editValues)) delete editValues[key];
+    for (const key of Object.keys(noteValues)) delete noteValues[key];
     notice.value = "Watchlist cleared";
   });
 }
@@ -213,8 +284,19 @@ async function deleteTable(name: string): Promise<void> {
   }
 }
 
+watch(
+  () => nav.activeView,
+  (view) => {
+    if (view === "watchlist") {
+      void loadWatches(true);
+      void loadTables();
+      void loadProcesses();
+    }
+  },
+);
+
 onMounted(async () => {
-  await Promise.all([loadWatches(), loadTables()]);
+  await Promise.all([loadWatches(), loadTables(), loadProcesses()]);
   refreshTimer = window.setInterval(() => {
     if (
       nav.activeView === "watchlist" &&
@@ -239,9 +321,9 @@ onBeforeUnmount(() => {
     <header class="view-intro">
       <h2>Watchlist</h2>
       <p class="lede">
-        Watch addresses found in the scanner, edit values with undo, freeze them
-        at a fixed value, and save address tables locally. Link a watch to a
-        decompiled method to jump back to its code.
+        Values you add with <strong>Watch</strong> in the Memory scanner appear
+        here. Give each address a label, edit its value (with undo), freeze it at
+        a fixed value, or save the whole list as a reusable table.
       </p>
     </header>
 
@@ -272,8 +354,8 @@ onBeforeUnmount(() => {
 
         <p class="muted">
           Add addresses from the <strong>Memory scanner</strong> results with
-          <code>Watch</code>. Values refresh every second; freezing rewrites the
-          value at roughly 20 Hz.
+          <code>Watch</code>. Current values refresh every second; freezing keeps
+          rewriting the value at roughly 20 times per second.
         </p>
 
         <p v-if="notice" class="ok notice">{{ notice }}</p>
@@ -296,8 +378,20 @@ onBeforeUnmount(() => {
               <tr v-for="watch in watches" :key="watch.id">
                 <td>
                   <div class="mono">{{ watch.address }}</div>
-                  <div v-if="watch.notes" class="muted notes">
-                    {{ watch.notes }}
+                  <div class="note-row">
+                    <input
+                      v-model="noteValues[watch.id]"
+                      class="note-input"
+                      type="text"
+                      placeholder="Add a label (e.g. Gold)"
+                      :disabled="busy || noteBusyId === watch.id"
+                      spellcheck="false"
+                      @keydown.enter.prevent="saveNotes(watch)"
+                      @blur="saveNotes(watch)"
+                    />
+                    <span v-if="noteBusyId === watch.id" class="muted note-saving">
+                      Saving…
+                    </span>
                   </div>
                   <div v-if="watch.linkedMethod" class="linked-method">
                     <div class="mono linked-signature">
@@ -377,17 +471,23 @@ onBeforeUnmount(() => {
             </tbody>
           </table>
         </div>
-        <p v-else class="muted empty">
-          Watchlist is empty. Scan for a value, then click <code>Watch</code> on
-          a result row.
-        </p>
+        <div v-else class="empty-watch">
+          <p class="muted empty">
+            Nothing watched yet. Scan for a value first, then press
+            <code>Watch</code> on the address you want to track.
+          </p>
+          <button class="primary" @click="nav.activeView = 'scanner'">
+            Go to Memory scanner
+          </button>
+        </div>
       </article>
 
       <article class="card">
         <h3>Saved tables</h3>
         <p class="muted">
-          Tables are JSON files in the local data directory
-          (<code>~/.local/share/gamebench/data/tables</code>, override with
+          Save the current watchlist under a name so you can load it again after
+          restarting the game. Tables are stored locally in
+          <code>~/.local/share/gamebench/data/tables</code> (override with
           <code>GAMEBENCH_DATA_DIR</code>).
         </p>
 
@@ -414,15 +514,23 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="load-row">
-          <label class="field" for="load-pid">Process id override (optional)</label>
-          <input
-            id="load-pid"
-            v-model="loadPid"
-            type="text"
-            placeholder="default: saved pid"
-            :disabled="busy"
-            spellcheck="false"
-          />
+          <div class="load-row-head">
+            <label class="field" for="load-pid">Load into which running game?</label>
+            <button class="ghost small" :disabled="busy || processesBusy" @click="loadProcesses">
+              {{ processesBusy ? "Refreshing…" : "Refresh processes" }}
+            </button>
+          </div>
+          <select id="load-pid" v-model="loadPid" :disabled="busy">
+            <option value="">Default: the process saved in the table</option>
+            <option v-for="proc in tableProcesses" :key="proc.pid" :value="String(proc.pid)">
+              {{ tableProcessLabel(proc) }}
+            </option>
+          </select>
+          <p class="muted load-hint">
+            After restarting a game the addresses may change (ASLR). Pick the
+            running game here to use its PID instead of the saved one.
+          </p>
+          <p v-if="processesError" class="error">{{ processesError }}</p>
         </div>
 
         <p v-if="tableNotice" class="ok notice">{{ tableNotice }}</p>
@@ -628,6 +736,36 @@ button.small {
   font-size: 12px;
 }
 
+.note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.note-row .note-input {
+  width: 180px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.note-saving {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.empty-watch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.empty-watch .empty {
+  margin: 0;
+}
+
 .frozen-note {
   display: flex;
   align-items: center;
@@ -756,8 +894,25 @@ input:focus {
   margin-top: 16px;
 }
 
-.load-row input {
-  max-width: 240px;
+.load-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.load-row-head .field {
+  margin-bottom: 4px;
+}
+
+.load-row select {
+  width: 100%;
+  max-width: 420px;
+}
+
+.load-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
 }
 
 .table-list {

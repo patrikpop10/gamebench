@@ -59,6 +59,9 @@ const gameProcessError = ref("");
 const discovery = ref<DecompilerDiscoveryResponse | null>(null);
 const discoverBusy = ref(false);
 const discoverError = ref("");
+let discoverCounter = 0;
+let discoverTimer: number | null = null;
+let gameRefreshTimer: number | null = null;
 
 // Native ELF explorer (M5).
 const nativePathInput = ref("");
@@ -267,9 +270,11 @@ function gameProcessLabel(p: ScannerProcess): string {
   return `${tag}${shown} · pid ${p.pid}${alias}${cmd}`;
 }
 
-async function loadGameProcesses(): Promise<void> {
-  gameProcessesBusy.value = true;
-  gameProcessError.value = "";
+async function loadGameProcesses(silent = false): Promise<void> {
+  if (!silent) {
+    gameProcessesBusy.value = true;
+    gameProcessError.value = "";
+  }
   try {
     const response = await call<{ processes: ScannerProcess[] }>("scanner.processes");
     gameProcesses.value = response.processes;
@@ -280,27 +285,62 @@ async function loadGameProcesses(): Promise<void> {
       gameSelectedPid.value = null;
     }
   } catch (error) {
-    gameProcessError.value = errorMessage(error);
+    if (!silent) gameProcessError.value = errorMessage(error);
   } finally {
-    gameProcessesBusy.value = false;
+    if (!silent) gameProcessesBusy.value = false;
   }
 }
 
-async function discoverGame(): Promise<void> {
-  if (gameSelectedPid.value === null) return;
+async function discoverGame(pidOverride?: number): Promise<void> {
+  const pid = pidOverride ?? gameSelectedPid.value;
+  if (pid === null) return;
+  const token = ++discoverCounter;
   discoverBusy.value = true;
   discoverError.value = "";
   try {
-    discovery.value = await call<DecompilerDiscoveryResponse>(
+    const response = await call<DecompilerDiscoveryResponse>(
       "decompiler.discover",
-      { pid: gameSelectedPid.value },
+      { pid },
     );
+    if (token !== discoverCounter || pid !== gameSelectedPid.value) return;
+    discovery.value = response;
   } catch (error) {
+    if (token !== discoverCounter || pid !== gameSelectedPid.value) return;
     discovery.value = null;
     discoverError.value = errorMessage(error);
   } finally {
-    discoverBusy.value = false;
+    if (token === discoverCounter) discoverBusy.value = false;
   }
+}
+
+const recommendedCandidate = computed<DecompilerBinaryCandidate | null>(() => {
+  const candidates = discovery.value?.candidates ?? [];
+  if (!candidates.length) return null;
+  const managed = candidates.filter((candidate) => candidate.isManaged);
+  const preferredManaged =
+    managed.find((candidate) => /assembly-csharp/i.test(candidate.name)) ??
+    managed.find((candidate) => /^assembly-/i.test(candidate.name)) ??
+    managed[0];
+  if (preferredManaged) return preferredManaged;
+  const elfs = candidates.filter((candidate) => candidate.isElf);
+  const gameAssembly = elfs.find((candidate) => /gameassembly/i.test(candidate.name));
+  if (gameAssembly) return gameAssembly;
+  if (elfs.length) return elfs[0];
+  const pe = candidates.find((candidate) => candidate.isPe);
+  if (pe) return pe;
+  return null;
+});
+
+function recommendedActionLabel(candidate: DecompilerBinaryCandidate): string {
+  if (candidate.isManaged) return "Open C# assembly";
+  if (candidate.isElf) return "Open native binary";
+  if (candidate.isPe) return "Open PE file";
+  return "Open file";
+}
+
+function openRecommendedCandidate(): void {
+  const candidate = recommendedCandidate.value;
+  if (candidate) openDiscoveredBinary(candidate);
 }
 
 function openDiscoveredBinary(candidate: DecompilerBinaryCandidate): void {
@@ -328,11 +368,11 @@ function resetNativeView(): void {
   nativeStringsError.value = "";
 }
 
-async function openNativeBinary(pathOverride?: string): Promise<void> {
+async function openNativeBinary(pathOverride?: string): Promise<boolean> {
   const path = (pathOverride ?? nativePathInput.value).trim();
   if (!path) {
     nativeError.value = "Enter a local ELF executable or .so path first";
-    return;
+    return false;
   }
   nativePathInput.value = path;
   nativeBusy.value = true;
@@ -352,8 +392,10 @@ async function openNativeBinary(pathOverride?: string): Promise<void> {
     await loadNativePatches();
     resetNativeView();
     await Promise.all([loadNativeFunctions(true), loadNativeStrings(true)]);
+    return true;
   } catch (error) {
     nativeError.value = errorMessage(error);
+    return false;
   } finally {
     nativeBusy.value = false;
   }
@@ -471,11 +513,11 @@ function resetAssemblyView(): void {
   resetMethodAux();
 }
 
-async function openAssembly(pathOverride?: string): Promise<void> {
+async function openAssembly(pathOverride?: string): Promise<boolean> {
   const path = (pathOverride ?? pathInput.value).trim();
   if (!path) {
     openError.value = "Enter a local .dll or .exe path first";
-    return;
+    return false;
   }
   if (pathOverride !== undefined) pathInput.value = path;
 
@@ -496,8 +538,10 @@ async function openAssembly(pathOverride?: string): Promise<void> {
     resetAssemblyView();
     await loadTypes(true);
     await loadPatches();
+    return true;
   } catch (error) {
     openError.value = errorMessage(error);
+    return false;
   } finally {
     openBusy.value = false;
   }
@@ -1084,11 +1128,11 @@ function resetPeView(): void {
   peInfo.value = null;
 }
 
-async function openPeBinary(pathOverride?: string): Promise<void> {
+async function openPeBinary(pathOverride?: string): Promise<boolean> {
   const path = (pathOverride ?? pePathInput.value).trim();
   if (!path) {
     peError.value = "Enter a local PE .exe/.dll path first";
-    return;
+    return false;
   }
   pePathInput.value = path;
   peBusy.value = true;
@@ -1106,11 +1150,55 @@ async function openPeBinary(pathOverride?: string): Promise<void> {
     pePathInput.value = response.info.path;
     patchTarget.value = "pe";
     await loadNativePatches();
+    return true;
   } catch (error) {
     peError.value = errorMessage(error);
+    return false;
   } finally {
     peBusy.value = false;
   }
+}
+
+async function openGameFile(pathOverride?: string): Promise<void> {
+  const path = (pathOverride ?? pathInput.value).trim();
+  if (!path) {
+    openError.value = "Enter a game file path first";
+    return;
+  }
+  if (busy.value) return;
+  pathInput.value = path;
+  openError.value = "";
+  nativeError.value = "";
+  peError.value = "";
+
+  const lower = path.toLowerCase();
+  const attempts: Array<{ kind: string; run: () => Promise<boolean>; error: () => string }> = [];
+  if (lower.endsWith(".so") || lower.includes(".so.")) {
+    attempts.push({ kind: "native ELF", run: () => openNativeBinary(path), error: () => nativeError.value });
+  } else if (lower.endsWith(".dll") || lower.endsWith(".exe")) {
+    attempts.push({ kind: ".NET assembly", run: () => openAssembly(path), error: () => openError.value });
+    attempts.push({ kind: "PE file", run: () => openPeBinary(path), error: () => peError.value });
+  } else {
+    attempts.push({ kind: ".NET assembly", run: () => openAssembly(path), error: () => openError.value });
+    attempts.push({ kind: "native ELF", run: () => openNativeBinary(path), error: () => nativeError.value });
+    attempts.push({ kind: "PE file", run: () => openPeBinary(path), error: () => peError.value });
+  }
+
+  const failures: string[] = [];
+  for (const attempt of attempts) {
+    const ok = await attempt.run();
+    if (ok) {
+      openError.value = "";
+      nativeError.value = "";
+      peError.value = "";
+      return;
+    }
+    const message = attempt.error();
+    if (message && !failures.includes(`${attempt.kind}: ${message}`)) {
+      failures.push(`${attempt.kind}: ${message}`);
+    }
+  }
+  openError.value = `Could not open "${path}". ${failures.join(" · ")}`;
 }
 
 async function closePeBinary(): Promise<void> {
@@ -1171,6 +1259,15 @@ onMounted(() => {
   void consumeNavigationRequest();
   void loadGameProcesses();
   void loadNativePatches();
+  gameRefreshTimer = window.setInterval(() => {
+    if (
+      nav.activeView === "decompiler" &&
+      !busy.value &&
+      document.visibilityState === "visible"
+    ) {
+      void loadGameProcesses(true);
+    }
+  }, 5000);
 });
 
 watch(
@@ -1180,7 +1277,53 @@ watch(
   },
 );
 
+// Selecting a running game discovers its binaries automatically; no second click needed.
+watch(gameSelectedPid, (pid, oldPid) => {
+  if (discoverTimer !== null) {
+    window.clearTimeout(discoverTimer);
+    discoverTimer = null;
+  }
+  if (pid === null) {
+    discovery.value = null;
+    discoverError.value = "";
+    return;
+  }
+  if (
+    nav.activeView === "decompiler" &&
+    pid !== oldPid &&
+    discovery.value?.pid !== pid
+  ) {
+    const targetPid = pid;
+    discoverTimer = window.setTimeout(() => {
+      discoverTimer = null;
+      if (gameSelectedPid.value === targetPid) void discoverGame(targetPid);
+    }, 200);
+  }
+});
+
+watch(
+  () => nav.activeView,
+  (view) => {
+    if (
+      view === "decompiler" &&
+      gameSelectedPid.value !== null &&
+      discovery.value?.pid !== gameSelectedPid.value &&
+      !discoverBusy.value
+    ) {
+      void discoverGame();
+    }
+  },
+);
+
 onBeforeUnmount(() => {
+  if (gameRefreshTimer !== null) {
+    window.clearInterval(gameRefreshTimer);
+    gameRefreshTimer = null;
+  }
+  if (discoverTimer !== null) {
+    window.clearTimeout(discoverTimer);
+    discoverTimer = null;
+  }
   if (assemblyId.value) {
     void call("decompiler.close", { assemblyId: assemblyId.value }).catch(
       () => undefined,
@@ -1201,15 +1344,13 @@ onBeforeUnmount(() => {
 <template>
   <section class="decompiler">
     <header class="view-intro">
-      <h2>Binary explorer</h2>
+      <h2>Game code explorer</h2>
       <p class="lede">
-        Open a local .NET assembly (for example a game's
-        <code>Managed/Assembly-CSharp.dll</code>) or a native x86-64 ELF
-        executable or <code>.so</code>, or discover candidates from a running
-        game. Managed assemblies support type and method browsing, C# pseudocode,
-        xrefs, edit and compile, and patching with backups and revert. Native ELF
-        files get metadata, function recovery, CFG, xrefs, strings, pseudo-C and
-        an assembly listing.
+        Pick the running game to automatically find its code files, then open
+        the recommended one in a single click. You can also open any game file
+        directly — GameBench detects .NET assemblies, native ELF and Windows PE
+        automatically. Search for a class or method to read its pseudo-code, or
+        edit and patch with automatic backups.
       </p>
     </header>
 
@@ -1219,16 +1360,15 @@ onBeforeUnmount(() => {
           <div>
             <h3>Open from a running game</h3>
             <p class="muted game-source-lede">
-              Pick the running game instead of remembering paths. GameBench
-              resolves its executable, game folder, mapped DLL/EXE files and
-              Unity <code>Managed</code> folder, then probes each candidate for
-              .NET metadata. Click a managed assembly to open it.
+              Choose the game below. GameBench automatically looks for its
+              executable, game folder, C# assemblies and native runtime files,
+              then highlights the best file to open.
             </p>
           </div>
           <button
             class="ghost small"
             :disabled="busy || gameProcessesBusy"
-            @click="loadGameProcesses"
+            @click="loadGameProcesses()"
           >
             {{ gameProcessesBusy ? "Loading…" : "Refresh processes" }}
           </button>
@@ -1262,7 +1402,7 @@ onBeforeUnmount(() => {
           <button
             class="primary"
             :disabled="busy || gameSelectedPid === null"
-            @click="discoverGame"
+            @click="discoverGame()"
           >
             {{ discoverBusy ? "Scanning game files…" : "Find game binaries" }}
           </button>
@@ -1308,17 +1448,31 @@ onBeforeUnmount(() => {
             <code>*_Data/Managed</code> folder is readable; native files are listed
             below.
           </p>
+          <div v-if="recommendedCandidate" class="recommended-row">
+            <button
+              class="primary"
+              :disabled="busy"
+              @click="openRecommendedCandidate"
+            >
+              {{ recommendedActionLabel(recommendedCandidate) }}:
+              {{ recommendedCandidate.name }}
+            </button>
+            <span class="muted">
+              Best match for this game. You can also open any other file below.
+            </span>
+          </div>
           <div v-if="discovery.candidates.length" class="candidate-list">
             <div
               v-for="candidate in discovery.candidates"
               :key="candidate.path"
               class="candidate-row"
+              :class="{ recommended: recommendedCandidate?.path === candidate.path }"
             >
               <span
                 class="chip"
                 :class="candidate.isManaged ? 'chip-ok' : 'chip-warn'"
               >
-                {{ candidate.isManaged ? "managed .NET" : "native" }}
+                {{ candidate.isManaged ? "C# / .NET assembly" : "native compiled" }}
               </span>
               <div class="candidate-main">
                 <div class="mono candidate-name">{{ candidate.name }}</div>
@@ -1366,22 +1520,25 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p class="muted hint manual-hint">Or open a local assembly path manually:</p>
+      <p class="muted hint manual-hint">
+        Or open a game file manually — GameBench detects .NET assembly, native
+        ELF or Windows PE automatically:
+      </p>
       <div class="open-row">
         <div class="grow">
-          <label class="field" for="assembly-path">Assembly path</label>
+          <label class="field" for="assembly-path">Game file path</label>
           <input
             id="assembly-path"
             v-model="pathInput"
             type="text"
-            placeholder="/path/to/game/Managed/Assembly-CSharp.dll"
+            placeholder="/path/to/Assembly-CSharp.dll, GameAssembly.so or Game.exe"
             :disabled="busy"
             spellcheck="false"
-            @keyup.enter="openAssembly()"
+            @keyup.enter="openGameFile()"
           />
         </div>
-        <button class="primary" :disabled="busy" @click="openAssembly()">
-          {{ openBusy ? "Opening…" : "Open assembly" }}
+        <button class="primary" :disabled="busy" @click="openGameFile()">
+          {{ openBusy || nativeBusy || peBusy ? "Opening…" : "Open file" }}
         </button>
         <button
           v-if="assemblyId"
@@ -1447,45 +1604,22 @@ onBeforeUnmount(() => {
       </template>
     </article>
 
-    <article class="card native-loader-card">
+    <article v-if="nativeId && nativeInfo" class="card native-loader-card">
       <div class="card-head">
         <div>
           <h3>Native ELF workbench</h3>
           <p class="muted native-lede">
-            Open a Linux x86-64 ELF executable or shared object. GameBench reads
-            sections, segments, symbols, imports, relocations and strings,
-            recovers functions and CFG, lifts common instructions to pseudo-C,
-            and falls back to annotated assembly for unsupported operations.
+            Native x86-64 executable or shared object. Browse recovered
+            functions, pseudo-C, CFG, callers and strings below; unsupported
+            instructions are annotated in the assembly listing.
           </p>
         </div>
-      </div>
-      <div class="open-row">
-        <div class="grow">
-          <label class="field" for="native-path">Native ELF path</label>
-          <input
-            id="native-path"
-            v-model="nativePathInput"
-            type="text"
-            placeholder="/path/to/game/GameAssembly.so or game executable"
-            :disabled="busy"
-            spellcheck="false"
-            @keyup.enter="openNativeBinary()"
-          />
-        </div>
-        <button class="primary" :disabled="busy" @click="openNativeBinary()">
-          {{ nativeBusy ? "Analyzing ELF…" : "Open native ELF" }}
-        </button>
-        <button
-          v-if="nativeId"
-          class="ghost danger"
-          :disabled="busy"
-          @click="closeNativeBinary"
-        >
+        <button class="ghost danger" :disabled="busy" @click="closeNativeBinary">
           Close
         </button>
       </div>
       <p v-if="nativeError" class="error">{{ nativeError }}</p>
-      <div v-if="nativeInfo" class="assembly-info native-info">
+      <div class="assembly-info native-info">
         <div>
           <span class="label">Binary</span>
           <span class="mono">{{ nativeInfo.fileName }} · {{ nativeInfo.elfType }} · {{ nativeInfo.machine }}</span>
@@ -1517,40 +1651,22 @@ onBeforeUnmount(() => {
       </div>
     </article>
 
-    <article class="card native-loader-card pe-card">
+    <article v-if="peId && peInfo" class="card native-loader-card pe-card">
       <div class="card-head">
         <div>
           <h3>PE analysis &amp; patching</h3>
           <p class="muted native-lede">
-            Open a PE32+ x86-64 executable or DLL (for example a Wine/Proton game
-            binary). Parses sections, entry RVA/VA, imports/IAT, exports, strings
-            and entry-point instructions; patches map from VA to executable file
-            offsets with backups and a journal.
+            Windows PE32+ x86-64 executable or DLL. Shows image layout, imports,
+            exports, strings and entry instructions; patches use VA-to-file
+            mapping with backups and a journal.
           </p>
         </div>
-      </div>
-      <div class="open-row">
-        <div class="grow">
-          <label class="field" for="pe-path">PE path</label>
-          <input
-            id="pe-path"
-            v-model="pePathInput"
-            type="text"
-            placeholder="/path/to/Game.exe or Game.dll"
-            :disabled="busy"
-            spellcheck="false"
-            @keyup.enter="openPeBinary()"
-          />
-        </div>
-        <button class="primary" :disabled="busy" @click="openPeBinary()">
-          {{ peBusy ? "Analyzing PE…" : "Open PE" }}
-        </button>
-        <button v-if="peId" class="ghost danger" :disabled="busy" @click="closePeBinary">
+        <button class="ghost danger" :disabled="busy" @click="closePeBinary">
           Close
         </button>
       </div>
       <p v-if="peError" class="error">{{ peError }}</p>
-      <div v-if="peInfo" class="assembly-info native-info">
+      <div class="assembly-info native-info">
         <div>
           <span class="label">Binary</span>
           <span class="mono">{{ peInfo.fileName }} · {{ peInfo.format }} · {{ peInfo.machine }} · {{ formatFileSize(peInfo.fileSize) }}</span>
@@ -1814,7 +1930,14 @@ onBeforeUnmount(() => {
       </article>
     </div>
 
-    <div v-if="nativeId || peId" class="m6-panels">
+    <details v-if="nativeId || peId" class="advanced-native-panel">
+      <summary>Advanced native tools: patch bytes, live debugger, C mod injection</summary>
+      <p class="muted hint">
+        Optional tools for experienced users — they need low-level knowledge
+        (assembly, addresses, ptrace). Browsing functions, pseudo-C, strings and
+        PE metadata above works without opening this section.
+      </p>
+      <div class="m6-panels">
       <article class="card m6-card">
         <div class="card-head">
           <div>
@@ -2052,7 +2175,8 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </article>
-    </div>
+      </div>
+    </details>
 
     <div v-if="assemblyId" class="workbench">
       <article class="card browser-card">
@@ -2564,6 +2688,51 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--surface);
+}
+
+.candidate-row.recommended {
+  border-color: var(--accent-border);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.recommended-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+}
+
+.advanced-native-panel {
+  margin-bottom: 20px;
+  padding: 14px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.advanced-native-panel > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.advanced-native-panel > summary:hover {
+  color: var(--accent-ink);
+}
+
+.advanced-native-panel[open] > summary {
+  margin-bottom: 12px;
+}
+
+.advanced-native-panel .m6-panels {
+  margin-top: 16px;
+  margin-bottom: 0;
 }
 
 .candidate-main {

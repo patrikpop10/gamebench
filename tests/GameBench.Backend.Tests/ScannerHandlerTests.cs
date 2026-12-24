@@ -391,6 +391,16 @@ public class ScannerHandlerTests
         Assert.Equal(initialText, added["watch"]!["value"]!.GetValue<string>());
         Assert.Equal("health", added["watch"]!["notes"]!.GetValue<string>());
 
+        JsonObject renamed = OkData("watch.setNotes", new JsonObject
+        {
+            ["id"] = watchId,
+            ["notes"] = "  player health  ",
+        });
+        Assert.Equal("player health", renamed["watch"]!["notes"]!.GetValue<string>());
+        Assert.Equal(
+            "player health",
+            OkData("watch.list")["watches"]!.AsArray()[0]!["notes"]!.GetValue<string>());
+
         JsonObject edited = OkData("watch.setValue", new JsonObject
         {
             ["id"] = watchId,

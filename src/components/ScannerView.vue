@@ -91,6 +91,47 @@ const scanPid = ref<number | null>(null);
 const scanValueType = ref<ScannerValueType>("U32");
 const watchNotice = ref("");
 const watchError = ref("");
+const advancedOpen = ref(false);
+const advancedRefineOpen = ref(false);
+const guidedNewValue = ref("");
+const hitFilter = ref("");
+const changedOnly = ref(false);
+const smartGroupPinned = ref(false);
+const quickStartOpen = ref(readQuickStartOpen());
+
+function readQuickStartOpen(): boolean {
+  try {
+    return localStorage.getItem("gamebench.quickStartDismissed") !== "1";
+  } catch {
+    return true;
+  }
+}
+
+function dismissQuickStart(): void {
+  quickStartOpen.value = false;
+  try {
+    localStorage.setItem("gamebench.quickStartDismissed", "1");
+  } catch {
+    // localStorage may be unavailable in locked-down webviews; dismissal still works for this session.
+  }
+}
+
+const changedRowCount = computed(
+  () => Object.values(changedAddresses.value).filter(Boolean).length,
+);
+
+const filteredHits = computed(() => {
+  const query = hitFilter.value.trim().toLowerCase();
+  return hits.value.filter((hit) => {
+    if (changedOnly.value && !changedAddresses.value[hit.address]) return false;
+    if (!query) return true;
+    return (
+      hit.address.toLowerCase().includes(query) ||
+      hit.value.toLowerCase().includes(query) ||
+      (hit.region ?? "").toLowerCase().includes(query)
+    );
+  });
+});
 
 const pointerTarget = ref("");
 const pointerDepth = ref(2);
@@ -112,6 +153,7 @@ const diffError = ref("");
 
 let unlistenProgress: (() => void) | null = null;
 let refreshTimer: number | null = null;
+let attachTimer: number | null = null;
 let opCounter = 0;
 
 function shorten(text: string, max: number): string {
@@ -162,6 +204,39 @@ watch(filteredProcesses, (visible) => {
   }
 });
 
+// Choosing a process attaches automatically, so scanning needs no separate Attach click.
+watch(selectedPid, (pid, oldPid) => {
+  if (oldPid !== null && pid !== oldPid) {
+    clearResults();
+    pointerResult.value = null;
+    watchNotice.value = "";
+    watchError.value = "";
+  }
+  if (attachTimer !== null) {
+    window.clearTimeout(attachTimer);
+    attachTimer = null;
+  }
+  if (pid === null) {
+    attached.value = null;
+    attachError.value = "";
+    return;
+  }
+  if (attached.value?.pid !== pid) attachError.value = "";
+  if (attached.value?.pid === pid) return;
+  attachTimer = window.setTimeout(() => {
+    attachTimer = null;
+    if (
+      selectedPid.value === pid &&
+      attached.value?.pid !== pid &&
+      !scanBusy.value &&
+      !smartScanBusy.value &&
+      !refineBusy.value
+    ) {
+      void attach(pid);
+    }
+  }, 150);
+});
+
 const selectedProcess = computed(
   () => filteredProcesses.value.find((p) => p.pid === selectedPid.value) ?? null,
 );
@@ -204,10 +279,6 @@ const NUMERIC_TYPES: ScannerValueType[] = [
 
 const isNumericSession = computed(() =>
   NUMERIC_TYPES.includes(scanValueType.value),
-);
-
-const isNumericInputType = computed(() =>
-  NUMERIC_TYPES.includes(valueType.value),
 );
 
 const activeSmartGroup = computed(
@@ -271,22 +342,6 @@ const progressPercent = computed(() => {
   const p = progress.value;
   if (!p || p.workTotal <= 0) return 0;
   return Math.max(0, Math.min(100, Math.round((p.workDone / p.workTotal) * 100)));
-});
-
-const valuePlaceholder = computed(() => {
-  switch (valueType.value) {
-    case "F32":
-    case "F64":
-      return "e.g. 123.5, 37%, or range 0.365..0.375";
-    case "Utf8String":
-      return "e.g. PlayerName";
-    case "Utf16String":
-      return "e.g. PlayerName";
-    case "BytePattern":
-      return "hex bytes with wildcards, e.g. DE AD ?? EF";
-    default:
-      return "e.g. 100, 37%, or range 36..38";
-  }
 });
 
 interface PercentSuggestion {
@@ -376,49 +431,60 @@ interface SmartCandidate {
   title: string;
 }
 
-const smartCandidates = computed<SmartCandidate[]>(() => {
-  if (!NUMERIC_TYPES.includes(valueType.value)) return [];
-  const raw = valueText.value.trim();
+function addCandidate(
+  map: Map<string, SmartCandidate>,
+  candidate: SmartCandidate,
+): void {
+  const key = `${candidate.type}|${candidate.value}`;
+  if (!map.has(key)) map.set(key, candidate);
+}
+
+function cleanNumberText(raw: string): string {
+  return raw.replace(/,/g, "").replace(/_/g, "");
+}
+
+function buildSmartCandidates(
+  rawInput: string,
+  preferredType: ScannerValueType,
+): SmartCandidate[] {
+  const raw = rawInput.trim();
   if (!raw || raw.includes("..")) return [];
   const hasPercent = raw.endsWith("%");
-  const numberText = hasPercent ? raw.slice(0, -1).trim() : raw;
+  const numberText = cleanNumberText(hasPercent ? raw.slice(0, -1).trim() : raw);
   if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(numberText)) return [];
   const parsed = Number(numberText);
   if (!Number.isFinite(parsed)) return [];
 
   const candidates = new Map<string, SmartCandidate>();
-  const add = (candidate: SmartCandidate): void => {
-    const key = `${candidate.type}|${candidate.value}`;
-    if (!candidates.has(key)) candidates.set(key, candidate);
-  };
+  const add = (candidate: SmartCandidate): void => addCandidate(candidates, candidate);
 
   if (!hasPercent) {
     if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 4294967295) {
       add({
-        label: `int ${parsed} (U32)`,
+        label: `Whole number ${parsed} (U32)`,
         type: "U32",
         value: String(parsed),
-        title: "Raw 32-bit integer value",
+        title: "Most game counters, health and ammo are stored as a 32-bit whole number",
       });
     } else if (Number.isInteger(parsed) && parsed < 0 && parsed >= -2147483648) {
       add({
-        label: `int ${parsed} (I32)`,
+        label: `Signed whole number ${parsed} (I32)`,
         type: "I32",
         value: String(parsed),
-        title: "Raw signed 32-bit integer value",
+        title: "Signed 32-bit whole number (for negative values)",
       });
     }
     add({
-      label: `float ${parsed} (F32)`,
+      label: `32-bit decimal ${parsed} (F32)`,
       type: "F32",
       value: String(parsed),
-      title: "Raw 32-bit float value",
+      title: "Many engines store values such as health or timers as a 32-bit decimal",
     });
     add({
-      label: `double ${parsed} (F64)`,
+      label: `64-bit decimal ${parsed} (F64)`,
       type: "F64",
       value: String(parsed),
-      title: "Raw 64-bit double value",
+      title: "Some engines store values as a 64-bit decimal (double)",
     });
   }
 
@@ -427,7 +493,7 @@ const smartCandidates = computed<SmartCandidate[]>(() => {
     if (parsed >= 0 && parsed <= 1000) pct = parsed;
   } else if (parsed >= 0.5 && parsed <= 1000) {
     pct =
-      (valueType.value === "F32" || valueType.value === "F64") && parsed <= 1
+      (preferredType === "F32" || preferredType === "F64") && parsed <= 1
         ? parsed * 100
         : parsed;
   }
@@ -438,58 +504,170 @@ const smartCandidates = computed<SmartCandidate[]>(() => {
     const whole = Math.round(pct);
     if (isWhole) {
       add({
-        label: hasPercent
-          ? `int ${whole} (percent 0..100 U32)`
-          : `int ${whole} (0..100 U32)`,
+        label: `Percent ${whole} (0–100 whole number)`,
         type: "U32",
         value: String(whole),
-        title: "Percentage stored as integer 0..100",
+        title: "Percentage stored as an integer from 0 to 100",
       });
     }
     add({
-      label: `float ${fractionRange} (percent F32)`,
+      label: `Percent fraction ${fractionRange} (32-bit decimal)`,
       type: "F32",
       value: fractionRange,
-      title: "Percentage stored as float 0..1 with display-rounding tolerance",
+      title: "Percentage stored as a 32-bit decimal from 0 to 1; range covers display rounding",
     });
     add({
-      label: `double ${fractionRange} (percent F64)`,
+      label: `Percent fraction ${fractionRange} (64-bit decimal)`,
       type: "F64",
       value: fractionRange,
-      title: "Percentage stored as double 0..1 with display-rounding tolerance",
+      title: "Percentage stored as a 64-bit decimal from 0 to 1; range covers display rounding",
     });
     if (isWhole) {
       add({
-        label: `int×100 ${whole * 100} (scaled U32)`,
+        label: `Percent ×100 = ${whole * 100}`,
         type: "U32",
         value: String(whole * 100),
-        title: "Percentage stored as scaled integer 0..10000",
+        title: "Percentage stored as a scaled integer from 0 to 10000 (37% -> 3700)",
       });
     }
   }
 
   return Array.from(candidates.values());
+}
+
+function isNumericRangeInput(raw: string): boolean {
+  const clean = cleanNumberText(raw.trim());
+  return /^-?(?:\d+\.?\d*|\.\d+)\.\.-?(?:\d+\.?\d*|\.\d+)$/.test(clean);
+}
+
+function buildRangeCandidates(raw: string): SmartCandidate[] {
+  const clean = cleanNumberText(raw.trim());
+  const hasDecimal = clean.includes(".");
+  const hasNegative = clean.startsWith("-") || clean.includes("..-");
+  const candidates = new Map<string, SmartCandidate>();
+  const add = (candidate: SmartCandidate): void => addCandidate(candidates, candidate);
+  if (!hasDecimal) {
+    if (hasNegative) {
+      add({
+        label: `Signed whole number range ${clean} (I32)`,
+        type: "I32",
+        value: clean,
+        title: "Inclusive range for a signed 32-bit whole number",
+      });
+    } else {
+      add({
+        label: `Whole number range ${clean} (U32)`,
+        type: "U32",
+        value: clean,
+        title: "Inclusive range for a 32-bit whole number",
+      });
+    }
+  }
+  add({
+    label: `32-bit decimal range ${clean} (F32)`,
+    type: "F32",
+    value: clean,
+    title: "Inclusive range for a 32-bit decimal",
+  });
+  add({
+    label: `64-bit decimal range ${clean} (F64)`,
+    type: "F64",
+    value: clean,
+    title: "Inclusive range for a 64-bit decimal",
+  });
+  return Array.from(candidates.values());
+}
+
+function isBytePatternInput(raw: string): boolean {
+  const tokens = raw.trim().split(/\s+/);
+  if (tokens.length < 2) return false;
+  return tokens.every((token) => /^(?:[0-9a-fA-F]{1,2}|[?*]{1,2})$/.test(token));
+}
+
+type AutoPlanKind = "numeric" | "range" | "string" | "pattern";
+
+interface AutoPlan {
+  kind: AutoPlanKind;
+  candidates: SmartCandidate[];
+  scope: ScannerScanScope;
+  label: string;
+  explanation: string;
+}
+
+const autoPlan = computed<AutoPlan | null>(() => {
+  const raw = valueText.value.trim();
+  if (!raw) return null;
+
+  if (isNumericRangeInput(raw)) {
+    const candidates = buildRangeCandidates(raw);
+    return {
+      kind: "range",
+      candidates,
+      scope: scanScope.value,
+      label: "Number range",
+      explanation: `GameBench will check ${candidates.length} numeric types for the inclusive range ${raw}.`,
+    };
+  }
+
+  const preferredType = NUMERIC_TYPES.includes(valueType.value) ? valueType.value : "U32";
+  const numeric = buildSmartCandidates(raw, preferredType);
+  if (numeric.length) {
+    return {
+      kind: "numeric",
+      candidates: numeric,
+      scope: scanScope.value,
+      label: "Number",
+      explanation: `The game might store ${raw} as a whole number, decimal or percentage. GameBench will check ${numeric.length} possibilities at once.`,
+    };
+  }
+
+  if (isBytePatternInput(raw)) {
+    return {
+      kind: "pattern",
+      candidates: [
+        {
+          label: "Byte pattern (hex)",
+          type: "BytePattern",
+          value: raw,
+          title: "Exact byte sequence with ? wildcards",
+        },
+      ],
+      scope: "AllReadable",
+      label: "Byte pattern",
+      explanation: "GameBench will search all readable memory for this exact byte pattern.",
+    };
+  }
+
+  return {
+    kind: "string",
+    candidates: [
+      {
+        label: "Text (UTF-8)",
+        type: "Utf8String",
+        value: raw,
+        title: "Most common text encoding",
+      },
+      {
+        label: "Text (UTF-16)",
+        type: "Utf16String",
+        value: raw,
+        title: "Wide text encoding used by some engines",
+      },
+    ],
+    scope: "AllReadable",
+    label: "Text",
+    explanation: `GameBench will search all readable memory for the text "${raw}" as UTF-8 and UTF-16.`,
+  };
 });
 
-const canSmartScan = computed(
-  () =>
-    selectedPid.value !== null &&
-    !busy.value &&
-    smartCandidates.value.length > 0,
+const canFind = computed(
+  () => selectedPid.value !== null && autoPlan.value !== null && !busy.value,
 );
 
 function scanCandidate(type: ScannerValueType, value: string): void {
   valueType.value = type;
   valueText.value = value;
   void scan();
-}
-
-function primaryScan(): void {
-  if (canSmartScan.value) {
-    void smartScan();
-  } else {
-    void scan();
-  }
 }
 
 const canScan = computed(
@@ -503,12 +681,26 @@ const canRefine = computed(() => {
   if (busy.value) return false;
   if (compare.value === "Exact" && exactValue.value.trim().length === 0) return false;
   if (smartGroups.value.length > 0) {
+    if (compare.value === "Exact") {
+      return smartGroups.value.some((group) => group.hitCount > 0);
+    }
     return smartGroups.value.some(
       (group) =>
         group.hitCount > 0 && NUMERIC_TYPES.includes(group.valueType as ScannerValueType),
     );
   }
   return sessionId.value !== null && hitCount.value > 0;
+});
+
+const canRefineGuided = computed(() => {
+  if (busy.value) return false;
+  if (smartGroups.value.length > 0) {
+    return smartGroups.value.some(
+      (group) =>
+        group.hitCount > 0 && NUMERIC_TYPES.includes(group.valueType as ScannerValueType),
+    );
+  }
+  return sessionId.value !== null && hitCount.value > 0 && isNumericSession.value;
 });
 
 function errorMessage(error: unknown): string {
@@ -566,15 +758,15 @@ async function loadProcesses(silent = false): Promise<void> {
   }
 }
 
-async function attach(): Promise<void> {
-  if (selectedPid.value === null) return;
+async function attach(pidOverride?: number): Promise<void> {
+  const pid = pidOverride ?? selectedPid.value;
+  if (pid === null) return;
   attachBusy.value = true;
   attachError.value = "";
   try {
     attached.value = await call<ScannerProcessSummary>("scanner.attach", {
-      pid: selectedPid.value,
+      pid,
     });
-    clearResults();
   } catch (error) {
     attached.value = null;
     attachError.value = errorMessage(error);
@@ -612,8 +804,12 @@ function clearResults(): void {
   changedAddresses.value = {};
   smartGroups.value = [];
   activeSmartIndex.value = -1;
+  smartGroupPinned.value = false;
   compare.value = "Changed";
   exactValue.value = "";
+  guidedNewValue.value = "";
+  hitFilter.value = "";
+  changedOnly.value = false;
   releaseSessionIds(ids);
 }
 
@@ -638,9 +834,6 @@ function loadSmartGroupIntoView(index: number): void {
   sessionId.value = group.sessionId;
   scanPid.value = group.pid;
   scanValueType.value = group.valueType;
-  if (group.scope === "AllReadable" || group.scope === "WritableOnly") {
-    scanScope.value = group.scope;
-  }
   hits.value = group.hits;
   hitCount.value = group.hitCount;
   truncated.value = group.truncated;
@@ -674,6 +867,7 @@ function selectSmartGroup(index: number): void {
   if (busy.value) return;
   scanError.value = "";
   refreshError.value = "";
+  smartGroupPinned.value = true;
   loadSmartGroupIntoView(index);
 }
 
@@ -684,6 +878,9 @@ async function scan(): Promise<void> {
   refreshNotice.value = "";
   refreshError.value = "";
   changedAddresses.value = {};
+  hitFilter.value = "";
+  changedOnly.value = false;
+  guidedNewValue.value = "";
   progress.value = null;
   const opId = newOperationId();
   operationId.value = opId;
@@ -700,6 +897,7 @@ async function scan(): Promise<void> {
     const oldIds = collectSessionIds();
     smartGroups.value = [];
     activeSmartIndex.value = -1;
+    smartGroupPinned.value = false;
     releaseSessionIds(oldIds);
     applyResponse(response);
   } catch (error) {
@@ -710,16 +908,25 @@ async function scan(): Promise<void> {
   }
 }
 
-async function smartScan(): Promise<void> {
-  if (!canSmartScan.value || selectedPid.value === null) return;
-  const candidates = smartCandidates.value;
-  if (!candidates.length) return;
+async function findValue(): Promise<void> {
+  const plan = autoPlan.value;
+  if (!plan || selectedPid.value === null || busy.value) return;
+  await runMultiScan(plan.candidates, plan.scope);
+}
 
+async function runMultiScan(
+  candidates: SmartCandidate[],
+  scope: ScannerScanScope,
+): Promise<void> {
+  if (!candidates.length || selectedPid.value === null) return;
   smartScanBusy.value = true;
   scanError.value = "";
   refreshNotice.value = "";
   refreshError.value = "";
   changedAddresses.value = {};
+  hitFilter.value = "";
+  changedOnly.value = false;
+  guidedNewValue.value = "";
   progress.value = null;
   const opId = newOperationId();
   operationId.value = opId;
@@ -738,7 +945,7 @@ async function smartScan(): Promise<void> {
         pid: selectedPid.value,
         candidates: payloadCandidates,
         maxResults: Math.max(1, Math.min(100000, Math.round(maxResults.value))),
-        scope: scanScope.value,
+        scope,
         operationId: opId,
       },
     );
@@ -749,17 +956,20 @@ async function smartScan(): Promise<void> {
       ...group,
       changedAddresses: {},
     }));
+    smartGroupPinned.value = false;
     const firstWithHits = smartGroups.value.findIndex((group) => group.hitCount > 0);
     activeSmartIndex.value =
       firstWithHits >= 0 ? firstWithHits : smartGroups.value.length ? 0 : -1;
     if (activeSmartIndex.value >= 0) {
       loadSmartGroupIntoView(activeSmartIndex.value);
     }
+    const groupsWithHits = response.groups.filter((group) => group.hitCount > 0).length;
     refreshNotice.value =
-      `Smart scan ran ${response.groups.length} candidate encoding` +
-      `${response.groups.length === 1 ? "" : "s"} in ${response.elapsedMs} ms. ` +
-      "Change the value in-game, then press Refresh values: every candidate group is refreshed and groups with changed hits are highlighted. " +
-      "Quick refine buttons apply across all groups; click a group card to inspect its hits";
+      groupsWithHits > 0
+        ? `Checked ${response.groups.length} possible storage type${response.groups.length === 1 ? "" : "s"} in ${response.elapsedMs} ms (${groupsWithHits} matched). ` +
+          'Now switch to the game, change the value, and press "I changed it — narrow down".'
+        : `Checked ${response.groups.length} possible storage type${response.groups.length === 1 ? "" : "s"} in ${response.elapsedMs} ms, but nothing matched. ` +
+          "Check that you picked the running game and typed the value shown in the game, or try Advanced scan options -> All readable memory.";
   } catch (error) {
     scanError.value = errorMessage(error);
   } finally {
@@ -777,7 +987,6 @@ async function refineAllGroups(): Promise<void> {
   changedAddresses.value = {};
   progress.value = null;
 
-  let updated = 0;
   let surviving = 0;
   let firstError = "";
   try {
@@ -788,10 +997,12 @@ async function refineAllGroups(): Promise<void> {
         const response = await call<ScannerScanResponse>("scanner.refine", {
           sessionId: group.sessionId,
           compare: compare.value,
-          value: compare.value === "Exact" ? exactValue.value.trim() : undefined,
+          value:
+            compare.value === "Exact"
+              ? normalizeScanValue(exactValue.value.trim(), group.valueType)
+              : undefined,
         });
         setSmartGroupResponse(i, response, {});
-        updated++;
         if (response.hitCount > 0) surviving++;
       } catch (error) {
         if (!firstError) firstError = errorMessage(error);
@@ -800,16 +1011,33 @@ async function refineAllGroups(): Promise<void> {
 
     if (smartGroups.value.length > 0) {
       const current = smartGroups.value[activeSmartIndex.value];
-      if (!current || current.hitCount === 0) {
-        const firstWithHits = smartGroups.value.findIndex((group) => group.hitCount > 0);
-        activeSmartIndex.value =
-          firstWithHits >= 0
-            ? firstWithHits
-            : Math.max(0, Math.min(activeSmartIndex.value, smartGroups.value.length - 1));
+      if (!current || current.hitCount === 0 || !smartGroupPinned.value) {
+        let bestIndex = -1;
+        let bestCount = Number.POSITIVE_INFINITY;
+        smartGroups.value.forEach((group, index) => {
+          if (group.hitCount > 0 && group.hitCount < bestCount) {
+            bestCount = group.hitCount;
+            bestIndex = index;
+          }
+        });
+        if (bestIndex >= 0 && (!smartGroupPinned.value || !current || current.hitCount === 0)) {
+          activeSmartIndex.value = bestIndex;
+        } else if (!current || current.hitCount === 0) {
+          activeSmartIndex.value = Math.max(
+            0,
+            Math.min(activeSmartIndex.value, smartGroups.value.length - 1),
+          );
+        }
       }
       loadSmartGroupIntoView(activeSmartIndex.value);
     }
-    refreshNotice.value = `Refined ${updated} candidate group${updated === 1 ? "" : "s"} with ${compare.value}: ${surviving} group${surviving === 1 ? "" : "s"} still have hits`;
+    const focused = activeSmartGroup.value;
+    refreshNotice.value =
+      surviving === 0
+        ? `No matching locations remain after "${compare.value}". Click Undo refine to step back, or change the value in the game and scan again.`
+        : surviving === 1
+          ? `Narrowed to one storage type: ${focused?.label ?? "candidate"} with ${focused?.hitCount ?? 0} possible address${focused?.hitCount === 1 ? "" : "es"}.`
+          : `Narrowed to ${surviving} candidate types (${focused?.label ?? ""} has ${focused?.hitCount ?? 0}). Change the value in the game again and press "I changed it — narrow down", or enter the new value.`;
     if (firstError) scanError.value = firstError;
   } catch (error) {
     scanError.value = errorMessage(error);
@@ -880,7 +1108,7 @@ async function refreshAllGroups(): Promise<void> {
             ? `Focused "${focus.label}" — inspect its hits or click Changed / Increased to refine all groups`
             : "")
         : `Refreshed ${updated} candidate group${updated === 1 ? "" : "s"}: no candidate values changed. ` +
-          "Confirm you attached to Go Next.x86_64, change the value in-game after the scan, then press Refresh values again (or rescan for a rarer value)";
+          "Confirm you picked the running game process, change the value in the game after the scan, then press Refresh values again (or scan for a rarer value).";
   } catch (error) {
     refreshError.value = errorMessage(error);
   } finally {
@@ -924,8 +1152,12 @@ async function undoAllGroups(): Promise<void> {
   }
 }
 
-async function refine(overrideCompare?: ScannerCompare): Promise<void> {
+async function refine(
+  overrideCompare?: ScannerCompare,
+  exactOverride?: string,
+): Promise<void> {
   if (overrideCompare) compare.value = overrideCompare;
+  if (exactOverride !== undefined) exactValue.value = exactOverride.trim();
   if (smartGroups.value.length > 0) {
     if (compare.value === "Exact" && exactValue.value.trim().length === 0) return;
     await refineAllGroups();
@@ -945,16 +1177,32 @@ async function refine(overrideCompare?: ScannerCompare): Promise<void> {
     const response = await call<ScannerScanResponse>("scanner.refine", {
       sessionId: sessionId.value,
       compare: compare.value,
-      value: compare.value === "Exact" ? exactValue.value.trim() : undefined,
+      value:
+        compare.value === "Exact"
+          ? normalizeScanValue(exactValue.value.trim(), scanValueType.value)
+          : undefined,
       operationId: opId,
     });
     applyResponse(response);
+    refreshNotice.value =
+      response.hitCount === 0
+        ? `No matching locations remain after "${compare.value}". Click Undo refine to step back, or change the value in the game and scan again.`
+        : `Narrowed to ${response.hitCount} possible address${response.hitCount === 1 ? "" : "es"}.`;
   } catch (error) {
     scanError.value = errorMessage(error);
   } finally {
     if (operationId.value === opId) operationId.value = null;
     refineBusy.value = false;
   }
+}
+
+async function refineNewValue(): Promise<void> {
+  const value = guidedNewValue.value.trim();
+  if (!value) {
+    scanError.value = "Type the new value shown in the game first (for example 53 or 42%)";
+    return;
+  }
+  await refine("Exact", value);
 }
 
 async function refreshValues(): Promise<void> {
@@ -992,7 +1240,7 @@ async function refreshValues(): Promise<void> {
     refreshNotice.value =
       `Re-read ${response.hitCount} live hit${response.hitCount === 1 ? "" : "s"}: ` +
       `${changedCount} changed, ${response.unreadableCount ?? 0} unreadable. ` +
-      "Changed rows are highlighted; refine with Changed / Increased / Decreased to narrow";
+      "Changed rows are highlighted. Use the guided step above to narrow down to the moving address.";
   } catch (error) {
     refreshError.value = errorMessage(error);
   } finally {
@@ -1064,9 +1312,9 @@ async function addWatch(hit: ScannerHit): Promise<void> {
       pid: scanPid.value,
       address: hit.address,
       valueType: scanValueType.value,
-      notes: "",
+      notes: `${scanValueType.value} · scanned value ${hit.value}`,
     });
-    watchNotice.value = `Added ${hit.address} to the Watchlist tab`;
+    watchNotice.value = `Added ${hit.address} (${hit.value}) to the Watchlist.`;
   } catch (error) {
     watchError.value = errorMessage(error);
   }
@@ -1269,6 +1517,13 @@ async function loadMore(): Promise<void> {
   }
 }
 
+watch(
+  () => nav.activeView,
+  (view) => {
+    if (view === "scanner") void loadProcesses(true);
+  },
+);
+
 onMounted(async () => {
   try {
     unlistenProgress = await onEvent<ScannerProgressEvent>(
@@ -1300,6 +1555,10 @@ onBeforeUnmount(() => {
     window.clearInterval(refreshTimer);
     refreshTimer = null;
   }
+  if (attachTimer !== null) {
+    window.clearTimeout(attachTimer);
+    attachTimer = null;
+  }
   unlistenProgress?.();
   unlistenProgress = null;
   if (operationId.value) {
@@ -1314,20 +1573,49 @@ onBeforeUnmount(() => {
 <template>
   <section class="scanner">
     <header class="view-intro">
-      <h2>Memory scanner</h2>
+      <h2>Find a value in your game</h2>
       <p class="lede">
-        Attach to a local Linux process and find values without guessing the
-        storage type. <strong>Smart scan</strong> tries every plausible encoding
-        at once; <strong>Refresh values</strong> and quick refine act across all
-        candidate groups. Typed, string, byte-pattern and range scans stay
-        available below.
+        Pick the running game, type a value you can see in the game (gold,
+        health, ammo, a timer…), then change it in the game and narrow down the
+        result. No value type or memory knowledge needed — GameBench checks the
+        plausible interpretations for you.
       </p>
     </header>
+
+    <article v-if="quickStartOpen" class="card quickstart-card">
+      <div class="card-head">
+        <h3>Quick start</h3>
+        <button class="ghost small" @click="dismissQuickStart">Dismiss</button>
+      </div>
+      <ol class="quickstart-steps">
+        <li>
+          <strong>Pick your game</strong> in step 1. GameBench attaches
+          automatically (if memory access is blocked, the error includes the
+          exact fix).
+        </li>
+        <li>
+          <strong>Type a value you see in the game</strong> — for example
+          <code>100</code>, <code>37%</code>, a name like <code>PlayerName</code>,
+          or hex bytes like <code>48 8B ? 05</code> — and press
+          <strong>Find value</strong>.
+        </li>
+        <li>
+          <strong>Change the value in the game</strong> (spend gold, take damage,
+          pause the timer), come back and press
+          <strong>I changed it — narrow down</strong>. Repeat until only a few
+          addresses remain; if you know the new value, type it instead.
+        </li>
+        <li>
+          <strong>Press Watch on the right address</strong> to edit or freeze it
+          in the Watchlist tab.
+        </li>
+      </ol>
+    </article>
 
     <div class="scanner-grid">
       <article class="card">
         <div class="card-head">
-          <h3>1. Process</h3>
+          <h3>1. Choose your game</h3>
           <button class="ghost" :disabled="busy" @click="loadProcesses()">
             Refresh
           </button>
@@ -1353,7 +1641,7 @@ onBeforeUnmount(() => {
         </label>
 
         <label class="field select-field" for="process-select">Process</label>
-        <select id="process-select" v-model="selectedPid" size="8">
+        <select id="process-select" v-model="selectedPid" size="8" :disabled="busy">
           <option
             v-for="proc in filteredProcesses"
             :key="proc.pid"
@@ -1372,42 +1660,43 @@ onBeforeUnmount(() => {
           · pid {{ selectedProcess.pid }}
         </p>
 
-        <p class="muted hint">
-          Game running but missing? Refresh the list (it auto-refreshes every
-          5s). Likely game processes sort first; launcher helpers such as Steam
-          reaper, pressure-vessel and srt-bwrap are hidden unless you tick
-          <strong>Show launcher helpers</strong>. Filtering matches name,
-          executable, command line and pid. If scans report permission denied on
-          Linux, run <code>sudo sysctl kernel.yama.ptrace_scope=0</code> or grant
-          <code>CAP_SYS_PTRACE</code>.
-        </p>
-
         <div class="actions">
           <button
-            class="primary"
+            class="ghost small"
             :disabled="selectedPid === null || busy"
-            @click="attach"
+            @click="attach()"
           >
-            {{ attachBusy ? "Attaching…" : "Attach" }}
+            {{ attachBusy ? "Checking…" : "Re-check access" }}
           </button>
           <span v-if="attached" class="ok summary-line">
-            {{ attachedProcess?.displayName || attached.name }}<template
+            ✓ Memory access OK · {{ attachedProcess?.displayName || attached.name }}<template
               v-if="attachedProcess && attachedProcess.displayName && attachedProcess.displayName !== attached.name"
             > ({{ attached.name }})</template>
             · {{ attached.readableRegions }} readable regions
             · {{ formatBytes(attached.readableBytes) }}
           </span>
+          <span v-else-if="attachBusy" class="muted summary-line">
+            Checking memory access…
+          </span>
         </div>
         <p v-if="attached && attached.canReadMemory === false" class="error">
           Memory reads appear blocked for this process; scans may fail until
-          permissions are fixed (see hint above).
+          permissions are fixed (see hint below).
         </p>
         <p v-if="attachError" class="error">{{ attachError }}</p>
+        <p class="muted hint">
+          Game running but not listed? Press Refresh (the list also updates
+          every 5 seconds). Likely games sort first; Steam/Proton helper
+          processes are hidden unless you tick <strong>Show launcher helpers</strong>.
+          If Linux blocks memory access, run
+          <code>sudo sysctl kernel.yama.ptrace_scope=0</code> or grant
+          <code>CAP_SYS_PTRACE</code>.
+        </p>
       </article>
 
       <article class="card">
         <div class="card-head">
-          <h3>2. Scan</h3>
+          <h3>2. Find a value</h3>
           <button
             v-if="sessionId"
             class="ghost"
@@ -1418,95 +1707,48 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="scan-inputs">
-          <div>
-            <label class="field" for="value-type">Value type</label>
-            <select id="value-type" v-model="valueType" :disabled="busy">
-              <option v-for="type in VALUE_TYPES" :key="type" :value="type">
-                {{ type }}
-              </option>
-            </select>
-          </div>
-          <div>
-            <label class="field" for="scan-scope">Memory scope</label>
-            <select id="scan-scope" v-model="scanScope" :disabled="busy">
-              <option value="WritableOnly">Writable only (recommended)</option>
-              <option value="AllReadable">All readable memory</option>
-            </select>
-          </div>
-          <div class="grow">
-            <label class="field" for="value-text">Value</label>
-            <input
-              id="value-text"
-              v-model="valueText"
-              type="text"
-              :placeholder="valuePlaceholder"
-              :disabled="busy"
-              spellcheck="false"
-              @keyup.enter="primaryScan()"
-            />
-          </div>
-          <div class="max-results">
-            <label class="field" for="max-results">Max hits</label>
-            <input
-              id="max-results"
-              v-model.number="maxResults"
-              type="number"
-              min="1"
-              max="100000"
-              :disabled="busy"
-            />
+        <label class="field" for="value-text">What value do you see in the game?</label>
+        <input
+          id="value-text"
+          v-model="valueText"
+          class="find-input"
+          type="text"
+          placeholder="Try 100, 37%, PlayerName, 48 8B ? 05 or a range like 36..38"
+          :disabled="busy"
+          spellcheck="false"
+          @keyup.enter="findValue()"
+        />
+
+        <div v-if="autoPlan" class="detected-plan">
+          <p class="detected-plan-summary">
+            <span class="chip chip-ok">{{ autoPlan.label }}</span>
+            <span class="muted">{{ autoPlan.explanation }}</span>
+          </p>
+          <div class="plan-chips">
+            <span
+              v-for="candidate in autoPlan.candidates"
+              :key="`${candidate.type}|${candidate.value}`"
+              class="plan-chip mono"
+              :title="candidate.title"
+            >
+              {{ candidate.label }}
+            </span>
           </div>
         </div>
-        <div v-if="percentSuggestions.length" class="percent-helper">
-          <span class="muted quick-label">
-            If {{ valueText.trim() }} means that percentage, try:
-          </span>
-          <button
-            v-for="suggestion in percentSuggestions"
-            :key="suggestion.label"
-            class="small ghost"
-            :disabled="busy"
-            :title="suggestion.title"
-            @click="scanCandidate(suggestion.type, suggestion.value)"
-          >
-            {{ suggestion.label }}
-          </button>
-        </div>
-        <p class="muted hint">
-          <strong>Writable only</strong> skips code and read-only data, removing
-          most false hits for mutable values like health, ammo, gold or timers.
-          Use <strong>All readable memory</strong> for string constants and byte
-          patterns. Numeric values accept a plain number, percentages
-          (<code>37%</code>) or an inclusive range (<code>36.5..37.5</code>).
-          <strong>Max hits</strong> defaults to 50,000; raise it to 100,000 if a
-          scan reports truncation.
+        <p v-else class="muted hint">
+          Type a number (100, 37%, range 36..38), text (PlayerName) or hex bytes
+          with wildcards (48 8B ? 05). GameBench detects the format and memory
+          scope automatically.
         </p>
 
         <div class="actions">
           <button
-            v-if="isNumericInputType"
             class="primary"
-            :disabled="!canSmartScan"
-            :title="smartCandidates.length
-              ? `Run these candidate scans together: ${smartCandidates.map((c) => c.label).join(', ')}`
-              : 'Enter a plain value or percentage (clear min..max ranges) to use Smart scan'"
-            @click="smartScan"
+            :disabled="!canFind"
+            :title="autoPlan ? autoPlan.explanation : 'Type a value to find first'"
+            @click="findValue()"
           >
-            {{ smartScanBusy
-              ? "Smart scanning…"
-              : `Smart scan${smartCandidates.length ? ` (${smartCandidates.length} encoding${smartCandidates.length === 1 ? "" : "s"})` : ""}` }}
-          </button>
-          <button
-            :class="isNumericInputType ? 'ghost' : 'primary'"
-            :disabled="!canScan"
-            @click="scan"
-          >
-            {{ scanBusy
-              ? "Scanning…"
-              : isNumericInputType
-                ? "Scan current type only"
-                : "Scan memory" }}
+            {{ smartScanBusy ? "Searching…" : "Find value" }}
           </button>
           <button
             v-if="operationId"
@@ -1538,94 +1780,216 @@ onBeforeUnmount(() => {
 
         <p v-if="scanError" class="error">{{ scanError }}</p>
 
-        <div v-if="sessionId" class="refine-box">
-          <div class="refine-head">
-            <h4>3. Refine</h4>
-            <button
-              class="ghost small"
-              :disabled="!canUndoRefine"
-              @click="undoRefine"
-            >
-              {{ undoBusy
-                ? "Undoing…"
-                : smartGroups.length
-                  ? "Undo refine all groups"
-                  : `Undo refine${historyDepth ? ` (${historyDepth})` : ""}` }}
-            </button>
-          </div>
-          <p class="muted hint refine-tip">
-            Change the value in-game, click <strong>Refresh values</strong>, then
-            pick Changed, Unchanged, Increased or Decreased to keep matching
-            candidates. Choose <strong>Exact</strong> for a known new value.
-            <strong>Undo refine</strong> steps back. With Smart scan, refresh and
-            quick refine apply across every candidate encoding group.
-          </p>
-          <div class="quick-refine">
-            <span class="muted quick-label">Quick refine:</span>
-            <button
-              class="ghost small"
-              :disabled="!canQuickRefine"
-              @click="refine('Changed')"
-            >
-              Changed
-            </button>
-            <button
-              class="ghost small"
-              :disabled="!canQuickRefine"
-              @click="refine('Unchanged')"
-            >
-              Unchanged
-            </button>
-            <button
-              class="ghost small"
-              :disabled="!canQuickRefine"
-              @click="refine('Increased')"
-            >
-              Increased
-            </button>
-            <button
-              class="ghost small"
-              :disabled="!canQuickRefine"
-              @click="refine('Decreased')"
-            >
-              Decreased
-            </button>
-            <span v-if="!isNumericSession" class="muted quick-note">
-              quick filters need a numeric scan; use Exact for strings/patterns
-            </span>
-          </div>
+        <button
+          class="ghost small advanced-toggle"
+          type="button"
+          @click="advancedOpen = !advancedOpen"
+        >
+          {{ advancedOpen ? "Hide advanced scan options" : "Advanced scan options (value type, memory scope, max hits)" }}
+        </button>
+
+        <div v-show="advancedOpen" class="advanced-scan">
           <div class="scan-inputs">
             <div>
-              <label class="field" for="compare-mode">Compare mode</label>
-              <select id="compare-mode" v-model="compare" :disabled="busy">
-                <option
-                  v-for="mode in COMPARE_MODES"
-                  :key="mode"
-                  :value="mode"
-                >
-                  {{ mode }}
+              <label class="field" for="value-type">Value type</label>
+              <select id="value-type" v-model="valueType" :disabled="busy">
+                <option v-for="type in VALUE_TYPES" :key="type" :value="type">
+                  {{ type }}
                 </option>
               </select>
             </div>
-            <div v-if="compare === 'Exact'" class="grow">
-              <label class="field" for="exact-value">New exact value</label>
+            <div>
+              <label class="field" for="scan-scope">Memory scope</label>
+              <select id="scan-scope" v-model="scanScope" :disabled="busy">
+                <option value="WritableOnly">Writable only (recommended)</option>
+                <option value="AllReadable">All readable memory</option>
+              </select>
+            </div>
+            <div class="max-results">
+              <label class="field" for="max-results">Max hits</label>
               <input
-                id="exact-value"
-                v-model="exactValue"
-                type="text"
+                id="max-results"
+                v-model.number="maxResults"
+                type="number"
+                min="1"
+                max="100000"
                 :disabled="busy"
-                spellcheck="false"
-                @keyup.enter="refine()"
               />
             </div>
             <div class="refine-action">
               <button
-                class="primary"
-                :disabled="!canRefine"
-                @click="refine()"
+                class="ghost"
+                :disabled="!canScan"
+                @click="scan"
               >
-                {{ refineBusy ? "Refining…" : "Refine hits" }}
+                {{ scanBusy ? "Scanning…" : `Scan as ${valueType} only` }}
               </button>
+            </div>
+          </div>
+          <div v-if="percentSuggestions.length" class="percent-helper">
+            <span class="muted quick-label">
+              If {{ valueText.trim() }} means that percentage, scan one type:
+            </span>
+            <button
+              v-for="suggestion in percentSuggestions"
+              :key="suggestion.label"
+              class="small ghost"
+              :disabled="busy"
+              :title="suggestion.title"
+              @click="scanCandidate(suggestion.type, suggestion.value)"
+            >
+              {{ suggestion.label }}
+            </button>
+          </div>
+          <p class="muted hint">
+            <strong>Writable only</strong> skips code and read-only data, which
+            removes most false hits for values that change in-game. Use
+            <strong>All readable memory</strong> for strings and byte patterns.
+            Numeric values accept a plain number, percentages (<code>37%</code>)
+            or an inclusive range (<code>36.5..37.5</code>). <strong>Max hits</strong>
+            defaults to 50,000; raise it to 100,000 if a scan reports truncation.
+            The typed scan button searches only the selected type/scope.
+          </p>
+        </div>
+
+        <div v-if="sessionId" class="refine-box guided-refine">
+          <div class="refine-head">
+            <h4>3. Change it in the game, then narrow down</h4>
+            <div class="toolbar">
+              <button
+                class="ghost small"
+                :disabled="!canRefresh"
+                title="Re-read every candidate address without discarding any; changed rows are highlighted"
+                @click="refreshValues"
+              >
+                {{ refreshBusy ? "Checking…" : "Check live values" }}
+              </button>
+              <button
+                class="ghost small"
+                :disabled="!canUndoRefine"
+                @click="undoRefine"
+              >
+                {{ undoBusy
+                  ? "Undoing…"
+                  : smartGroups.length
+                    ? "Undo refine (all types)"
+                    : `Undo refine${historyDepth ? ` (${historyDepth})` : ""}` }}
+              </button>
+            </div>
+          </div>
+          <p class="muted hint refine-tip">
+            Switch to the game and change the value you are tracking (spend gold,
+            take damage, pause a timer…). Then press
+            <strong>I changed it — narrow down</strong>. Repeat until only one
+            address remains. If you know the new number shown in the game, type it
+            on the right instead.
+          </p>
+          <div class="guided-actions">
+            <button
+              class="primary guided-main"
+              :disabled="!canRefineGuided || refineBusy"
+              :title="canRefineGuided
+                ? 'Compare current memory with the scanned value and keep only addresses that changed'
+                : 'Changed comparison needs a number scan; use the new-value box for text or byte patterns'"
+              @click="refine('Changed')"
+            >
+              {{ refineBusy ? "Narrowing…" : "I changed it — narrow down" }}
+            </button>
+            <div class="new-value-row">
+              <input
+                id="guided-new-value"
+                v-model="guidedNewValue"
+                type="text"
+                placeholder="New value shown in the game (e.g. 53)"
+                :disabled="busy"
+                spellcheck="false"
+                @keyup.enter="refineNewValue()"
+              />
+              <button
+                class="ghost"
+                :disabled="busy || !guidedNewValue.trim()"
+                @click="refineNewValue()"
+              >
+                Use new value
+              </button>
+            </div>
+          </div>
+
+          <button
+            class="ghost small advanced-toggle"
+            type="button"
+            @click="advancedRefineOpen = !advancedRefineOpen"
+          >
+            {{ advancedRefineOpen ? "Hide advanced refine options" : "Advanced refine options (Unchanged, Increased, Decreased, Exact…)" }}
+          </button>
+          <div v-show="advancedRefineOpen" class="advanced-refine">
+            <div class="quick-refine">
+              <span class="muted quick-label">Quick refine:</span>
+              <button
+                class="ghost small"
+                :disabled="!canQuickRefine"
+                @click="refine('Changed')"
+              >
+                Changed
+              </button>
+              <button
+                class="ghost small"
+                :disabled="!canQuickRefine"
+                @click="refine('Unchanged')"
+              >
+                Unchanged
+              </button>
+              <button
+                class="ghost small"
+                :disabled="!canQuickRefine"
+                @click="refine('Increased')"
+              >
+                Increased
+              </button>
+              <button
+                class="ghost small"
+                :disabled="!canQuickRefine"
+                @click="refine('Decreased')"
+              >
+                Decreased
+              </button>
+              <span v-if="!isNumericSession" class="muted quick-note">
+                quick filters need a numeric scan; use Exact for strings/patterns
+              </span>
+            </div>
+            <div class="scan-inputs">
+              <div>
+                <label class="field" for="compare-mode">Compare mode</label>
+                <select id="compare-mode" v-model="compare" :disabled="busy">
+                  <option
+                    v-for="mode in COMPARE_MODES"
+                    :key="mode"
+                    :value="mode"
+                  >
+                    {{ mode }}
+                  </option>
+                </select>
+              </div>
+              <div v-if="compare === 'Exact'" class="grow">
+                <label class="field" for="exact-value">New exact value</label>
+                <input
+                  id="exact-value"
+                  v-model="exactValue"
+                  type="text"
+                  :disabled="busy"
+                  spellcheck="false"
+                  @keyup.enter="refine()"
+                />
+              </div>
+              <div class="refine-action">
+                <button
+                  class="primary"
+                  :disabled="!canRefine"
+                  @click="refine()"
+                >
+                  {{ refineBusy ? "Refining…" : "Refine hits" }}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1658,14 +2022,14 @@ onBeforeUnmount(() => {
         <div v-if="smartGroups.length" class="smart-groups">
           <div class="smart-groups-head">
             <strong>
-              Candidate encodings ({{ smartGroups.length }})
+              Possible storage types ({{ smartGroups.length }})
               <template v-if="activeSmartGroup">
-                · active: <span class="mono">{{ activeSmartGroup.label }}</span>
+                · showing: <span class="mono">{{ activeSmartGroup.label }}</span>
               </template>
             </strong>
             <span class="muted">
-              Refresh and quick refine apply to all groups; click one to inspect
-              it.
+              Click a type card to inspect its addresses. Narrowing, checking live
+              values and undoing apply to every type at once.
             </span>
           </div>
           <div class="smart-group-grid">
@@ -1695,7 +2059,7 @@ onBeforeUnmount(() => {
           <strong>You scanned a launcher helper ({{ scannedProcess.name }}), not the game.</strong>
           Its memory does not change when the game's gold/health values change, so
           refining will eliminate every candidate. Switch to the
-          <code>[likely game]</code> process, press Attach, and scan again.
+          <code>[likely game]</code> process in step 1 and press Find value again.
         </p>
 
         <p v-if="truncated || initialTruncated" class="warn-banner">
@@ -1709,7 +2073,7 @@ onBeforeUnmount(() => {
           <button
             class="small ghost"
             :disabled="busy"
-            @click="maxResults = 100000"
+            @click="maxResults = 100000; advancedOpen = true"
           >
             Set Max hits to 100,000
           </button>
@@ -1718,11 +2082,34 @@ onBeforeUnmount(() => {
         <p v-if="refreshNotice" class="ok notice">{{ refreshNotice }}</p>
         <p v-if="refreshError" class="error">{{ refreshError }}</p>
         <p v-if="sessionId && hits.length && !isNumericSession" class="muted hint">
-          Refresh values and Changed/Unchanged/Increased/Decreased quick
-          filters require a numeric scan session; use Exact for strings/patterns.
+          "I changed it" comparison needs a numeric scan. For text or byte
+          patterns, use the new-value box or Exact refine to narrow down.
         </p>
 
-        <div v-if="hits.length" class="table-wrap">
+        <div v-if="hits.length" class="result-filter">
+          <input
+            v-model="hitFilter"
+            type="text"
+            placeholder="Filter loaded hits by address, value or memory region"
+            spellcheck="false"
+          />
+          <label class="toggle-row filter-toggle">
+            <input v-model="changedOnly" type="checkbox" :disabled="changedRowCount === 0" />
+            <span>Changed only ({{ changedRowCount }})</span>
+          </label>
+          <span v-if="hitFilter.trim() || changedOnly" class="muted">
+            showing {{ filteredHits.length }} of {{ hits.length }} loaded
+          </span>
+          <button
+            v-if="hitFilter.trim() || changedOnly"
+            class="ghost small"
+            @click="hitFilter = ''; changedOnly = false"
+          >
+            Clear filter
+          </button>
+        </div>
+
+        <div v-if="filteredHits.length" class="table-wrap">
           <table>
             <thead>
               <tr>
@@ -1735,7 +2122,7 @@ onBeforeUnmount(() => {
             </thead>
             <tbody>
               <tr
-                v-for="(hit, index) in hits"
+                v-for="(hit, index) in filteredHits"
                 :key="`${hit.address}-${index}`"
                 :class="{ 'row-changed': changedAddresses[hit.address] }"
               >
@@ -1765,15 +2152,19 @@ onBeforeUnmount(() => {
             </tbody>
           </table>
         </div>
+        <p v-else-if="hits.length" class="muted empty">
+          No loaded hits match this filter. Clear the filter or Load more.
+        </p>
         <div v-else-if="sessionId" class="zero-box">
-          <h4>{{ smartAllEmpty ? "No candidate encoding matched" : "0 candidates left" }}</h4>
+          <h4>{{ smartAllEmpty ? "No storage type matched" : "0 candidates left" }}</h4>
           <p v-if="smartAllEmpty" class="muted">
-            None of the Smart scan candidate types/values matched any address.
-            Confirm the scanned process is the game, try <strong>All readable
-            memory</strong>, raise <strong>Max hits</strong>, or use a different
-            displayed value (for example the new value after a change).
+            None of the checked types/values matched any address. Confirm you
+            picked the running game process, then try raising <strong>Max hits</strong>,
+            opening <strong>Advanced scan options</strong> and choosing
+            <strong>All readable memory</strong>, or searching for a different
+            value.
           </p>
-          <p v-else class="muted">Refining removed every address. The most common causes:</p>
+          <p v-else class="muted">Narrowing removed every address. The most common causes:</p>
           <ul class="zero-list">
             <li>
               The initial scan hit the <strong>Max hits</strong> cap
@@ -1786,12 +2177,10 @@ onBeforeUnmount(() => {
               (the Results header shows which process was scanned).
             </li>
             <li>
-              The value uses a different type — try <code>U32</code> or
-              <code>I32</code> for integer values, <code>F32</code>/<code>F64</code>
-              for floats, or scan for the new known value with <strong>Exact</strong>.
-              For a <strong>percentage</strong>, click one of the helper buttons
-              under Value (`int`, `float range`, `double range`, `int×100`), or
-              enter a range like <code>36.5..37.5</code> if the display is rounded.
+              The value was stored in another format — use the new-value box for
+              the new value shown in the game, or open
+              <strong>Advanced scan options</strong> to try a specific type
+              (Integer types, Float types, or a percentage helper).
             </li>
             <li>
               The value changed by more than expected, the save was reloaded, or
@@ -1817,10 +2206,19 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-else class="muted empty">
-          No results yet. Attach to a process and run a scan.
+          No results yet. Pick your game in step 1, type a value you see in the
+          game, and press <strong>Find value</strong>.
         </p>
 
-        <p v-if="watchNotice" class="ok notice">{{ watchNotice }}</p>
+        <p v-if="watchNotice" class="ok notice watch-notice">
+          {{ watchNotice }}
+          <button
+            class="small ghost"
+            @click="nav.activeView = 'watchlist'"
+          >
+            Open Watchlist
+          </button>
+        </p>
         <p v-if="watchError" class="error">{{ watchError }}</p>
 
         <div v-if="sessionId && hits.length < hitCount" class="actions">
@@ -2672,6 +3070,154 @@ tbody tr:last-child td {
 .diff-result .table-wrap {
   margin-top: 12px;
   max-height: 260px;
+}
+
+.quickstart-card {
+  margin: 0 0 20px;
+}
+
+.quickstart-steps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.quickstart-steps strong {
+  color: var(--text);
+}
+
+.find-input {
+  padding: 12px 14px;
+  font-size: 15px;
+}
+
+.detected-plan {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.detected-plan-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chip-ok {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.plan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-chip {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.advanced-toggle {
+  margin-top: 14px;
+}
+
+.advanced-scan,
+.advanced-refine {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.refine-box.guided-refine {
+  padding: 14px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.guided-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.guided-main {
+  padding: 10px 16px;
+  font-size: 14px;
+}
+
+.new-value-row {
+  display: flex;
+  flex: 1 1 280px;
+  align-items: center;
+  gap: 8px;
+}
+
+.new-value-row input {
+  flex: 1 1 160px;
+}
+
+.result-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.result-filter input[type="text"] {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+.filter-toggle {
+  align-items: center;
+  margin-top: 0;
+}
+
+.watch-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (max-width: 760px) {
