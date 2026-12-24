@@ -91,9 +91,11 @@ export interface ScannerScanResponse {
   valueType: ScannerValueType;
   value: string;
   scope?: ScannerScanScope;
+  maxResults?: number;
   historyDepth?: number;
   hitCount: number;
   truncated: boolean;
+  initialTruncated?: boolean;
   elapsedMs: number;
   previewLimit: number;
   changedCount?: number;

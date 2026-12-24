@@ -15,7 +15,7 @@ internal static class ScannerHandlers
                 pid: RequireInt(p, "pid"),
                 valueType: ParseEnum<ScanValueType>(RequireString(p, "valueType"), "valueType"),
                 valueText: RequireString(p, "value"),
-                maxResults: Math.Clamp(OptionalInt(p, "maxResults") ?? 2000, 1, 100_000),
+                maxResults: Math.Clamp(OptionalInt(p, "maxResults") ?? 50_000, 1, 100_000),
                 operationId: OptionalString(p, "operationId"),
                 scope: ParseScope(OptionalString(p, "scope"))))
             .On("scanner.refine", p => scanner.RefineScan(

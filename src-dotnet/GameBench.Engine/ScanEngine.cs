@@ -79,6 +79,7 @@ public sealed class ScanEngine
         }
 
         RunInitialScan(session, regions, workTotal, state, query, progress, cancellationToken);
+        state.InitialTruncated = state.Truncated;
         return state;
     }
 

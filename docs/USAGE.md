@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.4.2` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.4.3` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -91,7 +91,7 @@ The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
    because their command lines also contain the game path — tick **Show launcher helpers** if needed. Pick a process
    and press `Attach`; the summary shows readable region count and readable bytes, with errors inline.
 3. **Scan**: choose a value type (`U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`, `Utf8String`, `Utf16String`,
-   `BytePattern`), a **Memory scope**, enter a value and `Max hits` (default 2000, capped at 100000), press
+   `BytePattern`), a **Memory scope**, enter a value and `Max hits` (default 50,000, capped at 100,000), press
    `Scan memory`.
    - **Writable only** (default) scans heap/stack/writable data and skips executable/read-only mappings; this
      removes most false hits for mutable values (health, ammo, gold, timers). Switch to **All readable memory**
@@ -100,7 +100,16 @@ The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
    - A progress bar streams `scanner.progress` events; `Cancel` calls `scanner.cancel` for the running
      `operationId`.
    - The results panel shows address, **Region** (process mapping path or `anon (perms)`), value and actions; when
-     `hitCount` exceeds the initial preview, use `Load more` (`scanner.page`) to append pages.
+     `hitCount` exceeds the initial preview, use `Load more` (`scanner.page`) to append pages. The header also shows
+     which process was actually scanned (e.g. `Go Next.x86_64 (pid 440405)`); a launcher helper produces a warning.
+   - If the scan reports **capped (truncated)**, the initial hit list stopped at `Max hits` and addresses beyond the
+     cap were never stored — refining cannot recover them. Use **Set Max hits to 100,000**, or scan for a rarer
+     value, then press **Scan memory** again. Common values like `35` often need this; the UI now shows a warning
+     whenever the initial scan (not just the last refine) was capped.
+   - Refining to **0 candidates** shows a checklist: undo the refine and rescan with a higher Max hits; verify the
+     scanned process header is the `[likely game]` pid (not `reaper`/launcher helper); try another type
+     (`U32`/`I32` for ints, `F32`/`F64` for floats) or **Exact** against the new known value; or rescan if the save
+     reloaded/moved the object.
 4. **See live movement / refine**: with an active session, change the value in-game and press **Refresh values**
    in the Results card. This re-reads every numeric hit (`scanner.refreshValues`), updates the stored baseline, shows
    how many values changed, and highlights changed rows in green. Refresh never discards addresses or writes memory.
@@ -294,8 +303,15 @@ the folder next to the executable first, then the bundled resource directory, th
 - **`Value '…' is not a valid U32` / invalid byte pattern** — numeric values are decimal integers (no `0x` prefix)
   unless you use `BytePattern` (hex tokens like `DE AD ?? EF`); floats accept invariant decimal/scientific forms.
 - **`Unknown scan session`** — the session was released or the backend restarted (window reload); run `Scan` again.
-- **Scan is slow or returns huge hit counts** — scanning covers all readable regions; narrow the value type, scan
-  for a more distinctive value/pattern, or raise/lower `Max hits` to see truncation. Cancel stops the operation.
+- **Scan is slow or returns huge hit counts** — scanning covers all readable regions; narrow the value type/scope,
+  scan for a more distinctive value/pattern, or raise/lower `Max hits`. Cancel stops the operation.
+- **Increases/decreases refine returns 0 results even though the value changed** — check the amber truncation
+  warning first: the default initial scan cap is 50,000 hits, and if it was reached the real address may never have
+  been kept (common for small values like gold `35`). Click **Undo refine**, set `Max hits` to 100,000 (or scan for a
+  rarer value such as the new `53` or a larger spend/earn), and scan again. Also confirm the Results header shows
+  `Go Next.x86_64 (pid …)` and not a Steam `reaper` launcher, and that the value type matches the game field
+  (`U32`/`I32` for integers, `F32`/`F64` for floats). **Refresh values** on the initial hit list highlights any
+  rows that moved before you refine; if the real address was in the list it turns green and shows `53`.
 - **Watch edit/freeze says permission denied** — same `process_vm_readv/writev` ptrace rules as scanning; use the
   `ptrace_scope`/`CAP_SYS_PTRACE` fixes above. If the process exited, watch rows show a per-item error until you
   clear/remove them (freeze loop retries and reports errors).
@@ -435,7 +451,7 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   Decompiler editor/diagnostics/patch-history/watch-link UI, 2 new backend patch tests + link assertions
   (20 engine + 12 backend = 32 tests, incl. executing patched fixture method in a collectible load context and
   hash-checked revert).
-- **M2.1 scanner usability + process picker: done (v0.4.1/v0.4.2)** — `ProcessInfo.Executable` (argv[0]) and
+- **M2.1 scanner usability + process picker: done (v0.4.1/v0.4.3)** — `ProcessInfo.Executable` (argv[0]) and
   backend process classification (`kind`: `game`/`launcher`/`process`, `displayName`, `executable`), UI hides
   launcher helpers by default with toggle/hidden count, sorts likely games first, auto-selects visible filter match,
   shows Unity alias; `ScanScope` (`WritableOnly`/`AllReadable`) in `ScanEngine.StartScan`/`scanner.scan`; per-hit
@@ -443,5 +459,8 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   count; refine history (20 steps) + `scanner.undoRefine`; Scanner UI memory-scope select, region column, Refresh
   values with changed-row highlighting, quick refine buttons, exact-value prefill/tips and Undo refine; 1 new
   engine test + 3 new backend tests (process classification/display name; 21 engine + 15 backend = 36 tests).
+  v0.4.3 adds `Max hits` default 50k / `maxResults` + `initialTruncated` fields, prominent capped-scan warning with
+  "Set Max hits to 100,000", zero-result checklist with Undo refine/Start new scan, scanned-process identity in the
+  Results header and launcher-helper warning.
 - **Next (M5/M6)**: native ELF decompiler-lite and native live patch/debug/module milestones; managed hot-load
   and richer property/generic editing can follow later.

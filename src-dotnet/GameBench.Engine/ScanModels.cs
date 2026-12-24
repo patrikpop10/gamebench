@@ -51,6 +51,9 @@ public sealed class ScanSessionState
     public List<ScanHit> Hits { get; set; } = [];
     public bool Truncated { get; set; }
 
+    /// <summary>True when the initial scan itself was capped at MaxResults (later refines may not be).</summary>
+    public bool InitialTruncated { get; set; }
+
     /// <summary>Snapshot of the process mappings used to label hits/regions after scanning.</summary>
     public IReadOnlyList<MemoryRegion> Regions { get; init; } = [];
 

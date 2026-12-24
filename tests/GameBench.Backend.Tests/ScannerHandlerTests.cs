@@ -233,7 +233,9 @@ public class ScannerHandlerTests
         });
 
         Assert.Equal(5, scan["hitCount"]!.GetValue<int>());
+        Assert.Equal(5, scan["maxResults"]!.GetValue<int>());
         Assert.True(scan["truncated"]!.GetValue<bool>());
+        Assert.True(scan["initialTruncated"]!.GetValue<bool>());
         Assert.Equal(5, scan["hits"]!.AsArray().Count);
 
         string sessionId = scan["sessionId"]!.GetValue<string>();

@@ -413,7 +413,7 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - Managed decompiler (M3) is implemented in §12 and managed edit/compile/apply + linking (M4) in §13;
   native/patch milestones remain planned.
 
-**M2.1 scanner usability follow-up (done in v0.4.1, process picker v0.4.2)**
+**M2.1 scanner usability follow-up (done in v0.4.1, process picker v0.4.2, truncation clarity v0.4.3)**
 
 - `ScanScope` (`AllReadable`, `WritableOnly`) on `ScanEngine.StartScan`/`scanner.scan`; writable-only skips
   non-writable mappings (UI default) to cut false hits for mutable game values; `AllReadable` remains available for
@@ -422,6 +422,11 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - `ScanEngine.RefreshValues` / `scanner.refreshValues` re-reads live numeric hit values in place, updates the
   baseline `RawValue`, reports `changedCount`/`unreadableCount`, emits `scanner.progress` kind `refresh`, supports
   cancel/operationId, and leaves strings/patterns on their existing Exact refine path.
+- Truncation clarity (v0.4.3): `ScanSessionState.InitialTruncated` records whether the initial scan hit
+  `MaxResults`; `BuildScanResponse` exposes `maxResults` + `initialTruncated`; handler/UI default `Max hits` is
+  50,000 (cap 100,000). Results panel shows the scanned process identity + a launcher-helper warning, an amber
+  capped-scan banner (even after later refines), and a 0-candidates checklist (truncated initial list, wrong
+  process/type, reloaded save) with Undo refine/Start new scan actions.
 - Refine history: `RefineScan` pushes the prior hit list/value/query/truncation before replacing state (cap 20);
   `UndoRefine` / `scanner.undoRefine` restores it. History is per scan session and does not undo writes to the
   process.
@@ -437,8 +442,8 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   the top, auto-selects the first visible filter result, shows comm alias and selected/attached display names.
 - Tests: engine `WritableScope_RefreshValues_And_UndoRefine` (all hits in writable regions, refresh changed count,
   history restore) + argv[0] assertion; backend `WritableScope_RefreshValues_UndoRefine_Workflow` + invalid scope
-  error + `ProcessClassificationTests` (reaper/runtime/shell wrappers, Unity game/display name, generic process).
-  Totals now 21 engine + 15 backend = 36 tests. Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned
+  error + `ProcessClassificationTests` (reaper/runtime/shell wrappers, Unity game/display name, generic process);
+  truncation test asserts `maxResults` + `initialTruncated`. Totals 21 engine + 15 backend = 36 tests. Honest gaps: unknown-initial-value full-memory scanning, offset/misaligned
   scans and multi-type simultaneous scans are still not implemented; `Refresh values` is numeric-only and
   highlights only the currently loaded preview rows (`changedCount` covers all hits).
 

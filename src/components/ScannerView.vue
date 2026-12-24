@@ -53,7 +53,7 @@ const attached = ref<ScannerProcessSummary | null>(null);
 
 const valueType = ref<ScannerValueType>("U32");
 const valueText = ref("");
-const maxResults = ref(2000);
+const maxResults = ref(50000);
 const scanScope = ref<ScannerScanScope>("WritableOnly");
 const scanBusy = ref(false);
 const refineBusy = ref(false);
@@ -69,8 +69,10 @@ const sessionId = ref<string | null>(null);
 const hits = ref<ScannerHit[]>([]);
 const hitCount = ref(0);
 const truncated = ref(false);
+const initialTruncated = ref(false);
 const historyDepth = ref(0);
 const elapsedMs = ref<number | null>(null);
+const scanMaxResults = ref(50000);
 const pageBusy = ref(false);
 const compare = ref<ScannerCompare>("Changed");
 const exactValue = ref("");
@@ -157,6 +159,10 @@ const selectedProcess = computed(
 const attachedProcess = computed(
   () =>
     processes.value.find((p) => p.pid === attached.value?.pid) ?? null,
+);
+
+const scannedProcess = computed(
+  () => processes.value.find((p) => p.pid === scanPid.value) ?? null,
 );
 
 const busy = computed(
@@ -334,6 +340,7 @@ function clearResults(): void {
   hits.value = [];
   hitCount.value = 0;
   truncated.value = false;
+  initialTruncated.value = false;
   historyDepth.value = 0;
   elapsedMs.value = null;
   progress.value = null;
@@ -484,6 +491,8 @@ function applyResponse(response: ScannerScanResponse): void {
   hits.value = response.hits;
   hitCount.value = response.hitCount;
   truncated.value = response.truncated;
+  initialTruncated.value = response.initialTruncated ?? false;
+  scanMaxResults.value = response.maxResults ?? maxResults.value;
   historyDepth.value = response.historyDepth ?? 0;
   elapsedMs.value = response.elapsedMs;
   if (response.value !== undefined) {
@@ -879,6 +888,9 @@ onBeforeUnmount(() => {
           read-only data, which removes most false hits for mutable values like
           health, ammo, gold or timers. Switch to <strong>All readable memory</strong>
           for string constants/byte patterns that live in read-only sections.
+          <strong>Max hits</strong> defaults to 50,000: common values (like 35)
+          can match many addresses, and anything beyond the cap is dropped
+          before refine, so raise it to 100,000 if a scan reports truncation.
         </p>
 
         <div class="actions">
@@ -894,7 +906,7 @@ onBeforeUnmount(() => {
           </button>
           <span v-if="elapsedMs !== null" class="muted">
             {{ hitCount }} hit{{ hitCount === 1 ? "" : "s" }} ·
-            {{ truncated ? "truncated · " : "" }}{{ elapsedMs }} ms
+            {{ truncated ? "capped (truncated) · " : "" }}{{ elapsedMs }} ms
           </span>
         </div>
 
@@ -1009,6 +1021,9 @@ onBeforeUnmount(() => {
           <h3>Results</h3>
           <div class="result-head-right">
             <span v-if="sessionId" class="muted">
+              <template v-if="scannedProcess">
+                {{ scannedProcess.displayName || scannedProcess.name }} (pid {{ scannedProcess.pid }}) ·
+              </template>
               showing {{ hits.length }} of {{ hitCount }}
               <template v-if="historyDepth">
                 · {{ historyDepth }} refine step{{ historyDepth === 1 ? "" : "s" }} in history
@@ -1024,6 +1039,32 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+
+        <p v-if="scannedProcess?.kind === 'launcher'" class="warn-banner">
+          <strong>You scanned a launcher helper ({{ scannedProcess.name }}), not the game.</strong>
+          Its memory does not change when the game's gold/health values change, so
+          refining will eliminate every candidate. Switch to the
+          <code>[likely game]</code> process, press Attach, and scan again.
+        </p>
+
+        <p v-if="truncated || initialTruncated" class="warn-banner">
+          <strong>
+            {{ initialTruncated ? "Initial scan" : "Last refine" }} was capped at
+            {{ scanMaxResults.toLocaleString() }} hits.
+          </strong>
+          Addresses beyond that cap were never stored, so the real gold/health
+          address may be missing and every refine can return 0 results even when
+          the value increased. Click <strong>Undo refine</strong>, raise
+          <strong>Max hits</strong> to 100,000 (or scan for a rarer value), then
+          press <strong>Scan memory</strong> again.
+          <button
+            class="small ghost"
+            :disabled="busy"
+            @click="maxResults = 100000"
+          >
+            Set Max hits to 100,000
+          </button>
+        </p>
 
         <p v-if="refreshNotice" class="ok notice">{{ refreshNotice }}</p>
         <p v-if="refreshError" class="error">{{ refreshError }}</p>
@@ -1074,6 +1115,48 @@ onBeforeUnmount(() => {
               </tr>
             </tbody>
           </table>
+        </div>
+        <div v-else-if="sessionId" class="zero-box">
+          <h4>0 candidates left</h4>
+          <p class="muted">Refining removed every address. The most common causes:</p>
+          <ul class="zero-list">
+            <li>
+              The initial scan hit the <strong>Max hits</strong> cap
+              ({{ scanMaxResults.toLocaleString() }}), so the real address was
+              never in the list — click <strong>Undo refine</strong>, raise Max
+              hits (up to 100,000) and scan again.
+            </li>
+            <li>
+              The scan was attached to the wrong process or a launcher helper
+              (the Results header shows which process was scanned).
+            </li>
+            <li>
+              The value uses a different type — try <code>U32</code> or
+              <code>I32</code> for integer values, <code>F32</code>/<code>F64</code>
+              for floats, or scan for the new known value with <strong>Exact</strong>.
+            </li>
+            <li>
+              The value changed by more than expected, the save was reloaded, or
+              the game reallocated the object — scan again for the new value.
+            </li>
+          </ul>
+          <div class="actions">
+            <button
+              v-if="historyDepth > 0"
+              class="primary small"
+              :disabled="!canUndoRefine"
+              @click="undoRefine"
+            >
+              {{ undoBusy ? "Undoing…" : `Undo last refine (${historyDepth})` }}
+            </button>
+            <button
+              class="ghost small"
+              :disabled="busy"
+              @click="clearResults"
+            >
+              Start new scan
+            </button>
+          </div>
         </div>
         <p v-else class="muted empty">
           No results yet. Attach to a process and run a scan.
@@ -1737,6 +1820,43 @@ button:disabled {
   margin: 12px 0 0;
   font-size: 0.78rem;
   line-height: 1.45;
+}
+
+.warn-banner {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  border-radius: 9px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #92400e;
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.warn-banner button {
+  margin-left: 8px;
+}
+
+.zero-box {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid rgba(180, 35, 24, 0.35);
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.zero-box h4 {
+  margin: 0 0 6px;
+  color: #b42318;
+}
+
+.zero-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
+  font-size: 0.82rem;
+  color: #52607a;
 }
 
 .hint code {
