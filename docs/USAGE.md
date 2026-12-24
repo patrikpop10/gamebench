@@ -1,10 +1,10 @@
 # GameBench — How to use
 
-This repo currently contains the **M0 desktop shell + M1 memory scanner + M2 watch/snapshots/pointers + M3
-managed decompiler + M4 managed edit/compile/apply and method links**: a Tauri 2 + Vue 3 UI talking to a C#
-backend through the reusable [`../tauri-csharp-bridge`](../tauri-csharp-bridge/README.md) project, plus an
-Anvil-based scanner engine (`GameBench.Engine`) and Roslyn + Mono.Cecil compiler/patcher (`GameBench.Compiler`).
-Native (M5+) milestones remain parked behind the design contract in [`SPEC.md`](SPEC.md).
+This repo contains the **M0 bridge + M1 memory scanner + M2 watch/snapshots/pointers + M3 managed decompiler +
+M4 managed edit/compile/apply and method links + M5 native ELF decompiler-lite**: a Tauri 2 + Vue 3 UI (three tabs:
+Memory scanner / Watchlist / Decompiler; Bridge demo removed) talking to a C# backend through the reusable
+[`../tauri-csharp-bridge`](../tauri-csharp-bridge/README.md) project, plus an Anvil-based scanner + native analysis
+engine (`GameBench.Engine`) and Roslyn + Mono.Cecil compiler/patcher (`GameBench.Compiler`).
 
 ## 1. Prerequisites
 
@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.5.1` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.6.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -68,17 +68,11 @@ If the app cannot find the backend, point Rust at a specific folder explicitly:
 GAMEBENCH_DOTNET_DIR=/absolute/path/to/dotnet npm run tauri dev
 ```
 
-## 3. Use the bridge demo tab
+## 3. Bridge (Bridge demo tab removed)
 
-The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
-
-- **Backend card** — shows `app.info` from C# (runtime, .NET version, OS, PID). `Refresh` re-queries it;
-  `Ping C#` calls `app.ping` and shows round-trip time + timestamp.
-- **Request → C# → UI** — typing a message and pressing `Echo via C#` calls `app.echo` with
-  `{ message, sentAt }` and prints the JSON returned by C#.
-- **Events from C#** — `Start ticker` calls `demo.startTicker`; C# emits a `demo.tick` event every 500 ms via
-  `BridgeRuntime.Emit`, Rust forwards it as a Tauri event, and the Vue list updates live. `Stop` calls
-  `demo.stopTicker`.
+The M0 **Bridge demo** tab was removed in v0.6.0; GameBench now opens directly on the Scanner with three tabs
+(Memory scanner / Watchlist / Decompiler). The in-process Tauri ⇄ C# bridge remains fully active for every feature
+and is still covered by backend handler tests and the standalone `../tauri-csharp-bridge/scripts/smoke.sh` probe.
 
 ## 4. Use the memory scanner tab
 
@@ -269,7 +263,7 @@ threading notes, and packaging guidance.
 
 ```bash
 dotnet build GameBench.slnx                    # engine + backend + tests
-dotnet test GameBench.slnx                     # 22 engine + 19 backend tests (child process, compiled C# corpus, patch/revert, scanner UX, discovery)
+dotnet test GameBench.slnx                     # 26 engine + 21 backend tests (scanner/watch/corpus/patch/discovery/native ELF; requires gcc or clang for C fixture)
 npm run build                                  # vue-tsc typecheck + vite production build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh   # standalone bridge round-trip test
@@ -364,12 +358,17 @@ the folder next to the executable first, then the bundled resource directory, th
 - **Pointer scan returns nothing** — only 8-byte aligned exact pointers in writable readable regions are searched;
   raise depth, check the target address, and remember pointers inside non-writable/module mappings are not
   sources.
-- **Decompiler cannot open a file** — enter the path to a managed `.dll`/`.exe` (not a directory); native-only
-  binaries/IL2CPP executables have no CLI metadata and are rejected. Use **Open from a running game → Find game
-  binaries** to discover candidates automatically; it flags **Unity IL2CPP / native runtime** games (for example Go
-  Next has `GameAssembly.so` + `il2cpp_data` and no `Managed/*.dll`; managed decompiler cannot open those until the
-  M5 native ELF milestone). Mono/Unity games usually expose `.../GameName_Data/Managed/Assembly-CSharp.dll` in the
-  candidate list with a `managed .NET` chip. Readable permissions only.
+- **Decompiler cannot open a file** — for the managed workbench enter a `.dll`/`.exe` (not directory) with CLI
+  metadata; native ELF `.so`/executables must be opened in the **Native ELF workbench** (or click **Open ELF** from
+  discovery). **Unity IL2CPP** games like Go Next have `GameAssembly.so` + `il2cpp_data` and no `Managed/*.dll`;
+  open the ELF files there (M5 subset analysis). PE native `.exe` will be handled later (M7). Use **Open from a
+  running game → Find game binaries** to discover candidates automatically. Mono/Unity games expose
+  `.../GameName_Data/Managed/Assembly-CSharp.dll` with a `managed .NET` chip. Readable permissions only.
+- **Native ELF says unsupported instructions / approximated** — the decoder/lifter covers common compiler output
+  (moves/LEA/ALU/cmp/test/jcc/call/ret/shifts/groups); rare/SSE/vector/indirect patterns become explicit comments
+  and `db`/unsupported rows with `N approximated`; the assembly table always shows the decoded stream. Function
+  analysis is capped (1000 functions/512 blocks/function) for the lite milestone; no full type recovery, jump-table
+  switching, persistent disk analysis cache, or native patching yet (M6).
 - **Switching tabs clears the attached process / scan / loaded assembly** — fixed in v0.5.1: tab views stay mounted
   (hidden with `v-show`) instead of unmounting, so Scanner preserves the selected/attached process, scan session,
   hits and settings; Decompiler keeps the open assembly and discovery; Watchlist keeps loaded watches; background
@@ -398,36 +397,45 @@ the folder next to the executable first, then the bundled resource directory, th
   decompiler subset; for methods with approximated IL, replace the body with valid C# and use **Preview compile**
   before applying. Local variables in decompiled output are `v0…`; rename them in the edit snippet as needed.
 
-## 8. Use the Decompiler, edit & patch workbench (M3/M4)
+## 8. Use the Decompiler, edit & patch workbench (M3–M5)
 
 1. Switch to **Decompiler** in the top tabs.
 2. **Open from a running game (recommended)** — pick the game process (filter, likely games sorted first, launcher
    helpers hidden), press **Find game binaries**. GameBench calls `decompiler.discover` and resolves the process
    executable (`/proc/<pid>/exe`), game folder, mapped/game-folder `.dll`/`.exe`/top-level `.so` files and Unity
    `*_Data/Managed` folders; each candidate is probed for managed .NET metadata and shown with `managed .NET` or
-   `native` chip plus source/size/relative path. Click **Open** on a managed assembly to load it (close the previous
-   one automatically). **IL2CPP/native games** (for example Go Next: `GameAssembly.so` + `il2cpp_data`, no Managed
-   DLLs) show a clear notice and list native files without an Open button — managed decompilation cannot open .NET
-   PE-unrelated ELF/IL2CPP binaries yet (native ELF decompiler is M5).
+   `native` chip plus source/size/relative path. Click **Open .NET** on a managed assembly, or **Open ELF** on a
+   native Linux ELF candidate (close the previous one automatically). **IL2CPP/native games** (for example Go Next:
+   `GameAssembly.so` + `il2cpp_data`, no Managed DLLs) show a clear notice and let you open `GameAssembly.so` or the
+   game executable in the Native ELF workbench below; PE native binaries (Windows `.exe`) remain M7.
 3. **Manual path fallback** — enter a local managed `.dll`/`.exe` path (for Unity Mono games, the
    `Managed/Assembly-CSharp.dll` in the game's data folder; dev/test fixture:
    `tests/GameBench.DecompilerFixture/bin/Debug/net11.0/GameBench.DecompilerFixture.dll`) and press **Open assembly**.
    The card shows assembly name/version/module, type/method/field counts, full path.
-3. Browse **Types** (filterable/paginated) or use **Search** to match type names and method names across the
+4. Browse **Types** (filterable/paginated) or use **Search** to match type names and method names across the
    assembly. Clicking a type loads its fields and method list; clicking a method decompiles it.
-4. Method view shows:
+5. Method view shows:
    - **C-like pseudocode** block (`supported subset` vs `N approximated` chip; unsupported IL annotated),
    - **Find callers** (xrefs within this assembly; click a caller to jump/decompile it),
    - **IL** table (offset `IL_xxxx`, opcode, resolved operand: branch label, string literal, type/method/field name,
      numeric value/switch targets).
-5. `Close` disposes the loaded assembly mapping. Analysis maps files read-only; no game process is required.
-6. **Edit & compile**: click **Edit & compile** on a method. The editor is pre-filled with a full C# method
+6. `Close` disposes the loaded assembly mapping. Analysis maps files read-only; no game process is required.
+7. **Native ELF workbench (M5)** — enter a Linux x86-64 executable/`.so` path (or click **Open ELF** from a
+   discovered game). The card shows file/type/machine/entry, sections/segments/symbols/relocations, imports (name +
+   PLT stub), and analysis counts. **Native functions** lists recovered functions (symbols, entry point, and call
+   targets; filter by name/address); clicking one shows best-effort pseudo-C with `supported subset` vs
+   `N approximated` chip, calls/strings, xrefs/callers, CFG block successors, and the full assembly table
+   (address/bytes/instruction/note). Unsupported/unknown x86-64 encodings appear as explicit `db` rows with notes,
+   never guessed. **Native strings** lists filterable printable `.rodata` strings. `Close` disposes the mapped ELF
+   and its per-binary analysis cache. This is a deterministic subset decompiler (like the managed subset), not a
+   full decompiler/recompiler or a patch engine; native live patching/debugging/modules are M6.
+8. **Edit & compile**: click **Edit & compile** on a method. The editor is pre-filled with a full C# method
    declaration (`editTemplate`): the decompiled body for supported methods, or a `throw new
    NotImplementedException();` skeleton for approximated methods. Edit the method and press **Preview compile**
    to see Roslyn diagnostics mapped to your snippet lines (stub lines hidden), then **Apply patch to DLL** with an
    optional note. Only that method body is recompiled against a generated stub of the declaring type and patched
    into the DLL; other methods/types are untouched.
-7. **Backups, journal, revert**: before writing, the original DLL is copied to
+9. **Backups, journal, revert**: before writing, the original DLL is copied to
    `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}/patches/backups/<patchId>-<dll>`. The patched DLL is written
    atomically (temp file + rename in the DLL folder), then a JSONL record is appended to
    `.../patches/journal.jsonl` with patch id, timestamp, assembly path, type/method token + signature, backup path,
@@ -435,7 +443,7 @@ the folder next to the executable first, then the bundled resource directory, th
    and **Revert** restores the backup after verifying both the backup hash and that the current DLL still matches
    the patch's patched hash (revert newer patches first). Mapped assemblies reload automatically; **restart the
    game** for a running process to pick up the patched file.
-8. **Decompiled ↔ live memory links**: click **Link to watch…** in a method view, pick a watched address, and
+10. **Decompiled ↔ live memory links**: click **Link to watch…** in a method view, pick a watched address, and
    press **Link** (`watch.linkMethod`). The watch item stores `{assemblyName, assemblyPath, typeName, typeToken,
    methodToken, signature}` (also persisted in saved tables). In **Watchlist**, a linked row shows its signature and
    **Open in Decompiler** (switches tabs, opens the assembly path, and decompiles the method) plus **Unlink**.
@@ -518,5 +526,13 @@ Malformed/truncated/non-managed files return errors without crashing (fuzz teste
   candidate group cards with per-group changed counts/history, Refresh values + quick refine + Undo across all
   groups, focused group selection for table/watch/pointers/snapshot, and zero-candidate guidance; 1 new backend test
   (22 engine + 17 backend = 39 tests).
-- **Next (M5/M6)**: native ELF decompiler-lite and native live patch/debug/module milestones; managed hot-load
-  and richer property/generic editing can follow later.
+- **M5 native ELF decompiler-lite: done (v0.6.0)** — `ElfBinary` (Anvil `MemoryMap`; ELF64 x86-64 sections/segments/
+  symbols/dynsym/relocations/PLT imports/.rodata strings), `X64Decoder` (hand-written common opcodes + prefixes +
+  REX/ModRM/SIB/RIP-relative, unsupported `db` fallback), `NativeBinary` (function discovery from symbols/entry/call
+  targets, recursive-descent CFG, call/jump/string/data xrefs + callers, per-binary cache), `NativeLifter`
+  (deterministic pseudo-C subset with explicit unsupported comments/counts), backend `native.load/functions/function/
+  strings/close` + UI Native ELF workbench (function/string filters, pseudo-C, CFG, xrefs, assembly table),
+  discovery **Open ELF**, compiled C `GameBench.NativeFixture`; 4 new engine + 2 new backend tests
+  (26 engine + 21 backend = 47). Bridge demo tab removed (bridge still covered by handlers/tests/smoke).
+- **Next (M6)**: native live patch/debug + mod modules (breakpoints/step/registers/watchpoints, byte patcher/
+  trampolines, patch journal/revert, ELF mod module compile/inject); managed hot-load/persistent caches later.

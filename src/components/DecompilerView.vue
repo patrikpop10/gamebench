@@ -17,6 +17,12 @@ import {
   type DecompilerXrefsResponse,
   type ManagedMethodInfo,
   type ManagedTypeSummary,
+  type NativeBinaryInfoJson,
+  type NativeFunctionDetailResponse,
+  type NativeFunctionsResponse,
+  type NativeFunctionSummaryJson,
+  type NativeLoadResponse,
+  type NativeStringsResponse,
   type PatchRecord,
   type PatchesResponse,
   type RevertPatchResponse,
@@ -42,6 +48,27 @@ const gameProcessError = ref("");
 const discovery = ref<DecompilerDiscoveryResponse | null>(null);
 const discoverBusy = ref(false);
 const discoverError = ref("");
+
+// Native ELF explorer (M5).
+const nativePathInput = ref("");
+const nativeId = ref<string | null>(null);
+const nativeInfo = ref<NativeBinaryInfoJson | null>(null);
+const nativeBusy = ref(false);
+const nativeError = ref("");
+const nativeFunctions = ref<NativeFunctionSummaryJson[]>([]);
+const nativeFunctionTotal = ref(0);
+const nativeFunctionFilter = ref("");
+const nativeFunctionsBusy = ref(false);
+const nativeFunctionsError = ref("");
+const nativeSelectedFunction = ref<NativeFunctionDetailResponse | null>(null);
+const nativeSelectedName = ref("");
+const nativeFunctionBusy = ref(false);
+const nativeFunctionError = ref("");
+const nativeStrings = ref<Array<{ address: string; value: string }>>([]);
+const nativeStringTotal = ref(0);
+const nativeStringFilter = ref("");
+const nativeStringsBusy = ref(false);
+const nativeStringsError = ref("");
 
 const types = ref<ManagedTypeSummary[]>([]);
 const typeTotal = ref(0);
@@ -102,7 +129,9 @@ const busy = computed(
     patchesBusy.value ||
     revertBusy.value !== null ||
     gameProcessesBusy.value ||
-    discoverBusy.value,
+    discoverBusy.value ||
+    nativeBusy.value ||
+    nativeFunctionBusy.value,
 );
 
 const gameMatchingProcesses = computed(() => {
@@ -215,8 +244,135 @@ async function discoverGame(): Promise<void> {
 }
 
 function openDiscoveredBinary(candidate: DecompilerBinaryCandidate): void {
-  if (!candidate.isManaged || busy.value) return;
-  void openAssembly(candidate.path);
+  if (busy.value) return;
+  if (candidate.isManaged) {
+    void openAssembly(candidate.path);
+  } else if (candidate.isElf) {
+    void openNativeBinary(candidate.path);
+  }
+}
+
+function resetNativeView(): void {
+  nativeFunctions.value = [];
+  nativeFunctionTotal.value = 0;
+  nativeFunctionFilter.value = "";
+  nativeFunctionsError.value = "";
+  nativeSelectedFunction.value = null;
+  nativeSelectedName.value = "";
+  nativeFunctionError.value = "";
+  nativeStrings.value = [];
+  nativeStringTotal.value = 0;
+  nativeStringFilter.value = "";
+  nativeStringsError.value = "";
+}
+
+async function openNativeBinary(pathOverride?: string): Promise<void> {
+  const path = (pathOverride ?? nativePathInput.value).trim();
+  if (!path) {
+    nativeError.value = "Enter a local ELF executable or .so path first.";
+    return;
+  }
+  nativePathInput.value = path;
+  nativeBusy.value = true;
+  nativeError.value = "";
+  try {
+    if (nativeId.value) {
+      const oldId = nativeId.value;
+      await call("native.close", { binaryId: oldId }).catch(() => undefined);
+      nativeId.value = null;
+      nativeInfo.value = null;
+    }
+    const response = await call<NativeLoadResponse>("native.load", { path });
+    nativeId.value = response.binaryId;
+    nativeInfo.value = response.info;
+    nativePathInput.value = response.info.path;
+    resetNativeView();
+    await Promise.all([loadNativeFunctions(true), loadNativeStrings(true)]);
+  } catch (error) {
+    nativeError.value = errorMessage(error);
+  } finally {
+    nativeBusy.value = false;
+  }
+}
+
+async function closeNativeBinary(): Promise<void> {
+  const id = nativeId.value;
+  if (!id) return;
+  try {
+    await call("native.close", { binaryId: id });
+  } catch {
+    // ignore close errors
+  }
+  nativeId.value = null;
+  nativeInfo.value = null;
+  resetNativeView();
+  nativeError.value = "";
+}
+
+async function loadNativeFunctions(reset: boolean): Promise<void> {
+  if (!nativeId.value) return;
+  nativeFunctionsBusy.value = true;
+  nativeFunctionsError.value = "";
+  try {
+    const response = await call<NativeFunctionsResponse>("native.functions", {
+      binaryId: nativeId.value,
+      filter: nativeFunctionFilter.value.trim() || undefined,
+      offset: reset ? 0 : nativeFunctions.value.length,
+      limit: 200,
+    });
+    nativeFunctions.value = reset
+      ? response.functions
+      : [...nativeFunctions.value, ...response.functions];
+    nativeFunctionTotal.value = response.total;
+    if (reset) {
+      nativeSelectedFunction.value = null;
+      nativeSelectedName.value = "";
+      nativeFunctionError.value = "";
+    }
+  } catch (error) {
+    nativeFunctionsError.value = errorMessage(error);
+  } finally {
+    nativeFunctionsBusy.value = false;
+  }
+}
+
+async function selectNativeFunction(fn: NativeFunctionSummaryJson): Promise<void> {
+  if (!nativeId.value) return;
+  nativeFunctionBusy.value = true;
+  nativeFunctionError.value = "";
+  try {
+    nativeSelectedFunction.value = await call<NativeFunctionDetailResponse>(
+      "native.function",
+      { binaryId: nativeId.value, address: fn.address },
+    );
+    nativeSelectedName.value = fn.name;
+  } catch (error) {
+    nativeFunctionError.value = errorMessage(error);
+  } finally {
+    nativeFunctionBusy.value = false;
+  }
+}
+
+async function loadNativeStrings(reset: boolean): Promise<void> {
+  if (!nativeId.value) return;
+  nativeStringsBusy.value = true;
+  nativeStringsError.value = "";
+  try {
+    const response = await call<NativeStringsResponse>("native.strings", {
+      binaryId: nativeId.value,
+      filter: nativeStringFilter.value.trim() || undefined,
+      offset: reset ? 0 : nativeStrings.value.length,
+      limit: 200,
+    });
+    nativeStrings.value = reset
+      ? response.strings
+      : [...nativeStrings.value, ...response.strings];
+    nativeStringTotal.value = response.total;
+  } catch (error) {
+    nativeStringsError.value = errorMessage(error);
+  } finally {
+    nativeStringsBusy.value = false;
+  }
 }
 
 function resetMethodAux(): void {
@@ -619,21 +775,26 @@ onBeforeUnmount(() => {
       () => undefined,
     );
   }
+  if (nativeId.value) {
+    void call("native.close", { binaryId: nativeId.value }).catch(() => undefined);
+  }
 });
 </script>
 
 <template>
   <section class="decompiler">
     <header class="view-intro">
-      <p class="eyebrow">M3/M4 · managed decompiler, edit &amp; patch workbench</p>
-      <h2>Managed .NET assembly explorer</h2>
+      <p class="eyebrow">M3–M5 · managed .NET + native ELF decompiler workbench</p>
+      <h2>Managed &amp; native binary explorer</h2>
       <p class="lede">
         Open a local .NET assembly (for example a game's
-        <code>Managed/Assembly-CSharp.dll</code>), browse types/fields/methods,
-        decompile method bodies to C-like pseudocode with IL listing, find
-        callers, then edit a method in C#, compile it with Roslyn, and apply it
-        to the DLL with backups, a patch journal, and one-click revert. Link a
-        live watched address to a method to jump between memory and code.
+        <code>Managed/Assembly-CSharp.dll</code>) or a native x86-64 ELF
+        executable / <code>.so</code>. GameBench can discover candidates directly
+        from the running game. Managed assemblies support type/method browsing,
+        C# pseudocode, xrefs, in-app Roslyn edit/compile, patching with backups and
+        revert; native ELF files get ELF metadata, symbol/function recovery,
+        CFG/xrefs/strings, pseudo-C with explicit unsupported fallback, and
+        assembly listing.
       </p>
     </header>
 
@@ -722,10 +883,10 @@ onBeforeUnmount(() => {
           <p v-if="discovery.il2cppLikely" class="warn-banner">
             <strong>Unity IL2CPP / native runtime detected.</strong>
             This game has no managed .NET <code>Managed/*.dll</code> folder — it uses
-            <code>GameAssembly.so</code> + <code>il2cpp_data</code>. The managed
-            decompiler can only inspect .NET PE assemblies; native ELF decompilation
-            is the next (M5) milestone. Native files are still listed below so you
-            can see what the running process is using.
+            <code>GameAssembly.so</code> + <code>il2cpp_data</code>. Managed .NET
+            decompilation does not apply; open native ELF candidates
+            (<code>GameAssembly.so</code>, the game executable) in the native ELF
+            workbench below for function/CFG/assembly/pseudo-C analysis.
           </p>
           <p v-else-if="discovery.managedCount === 0" class="muted hint">
             No managed .NET assemblies were found for this process. If this is a
@@ -759,15 +920,23 @@ onBeforeUnmount(() => {
                 :disabled="busy"
                 @click="openDiscoveredBinary(candidate)"
               >
-                Open
+                Open .NET
+              </button>
+              <button
+                v-else-if="candidate.isElf"
+                class="small primary"
+                :disabled="busy"
+                @click="openDiscoveredBinary(candidate)"
+              >
+                Open ELF
               </button>
               <button
                 v-else
                 class="small ghost"
                 disabled
-                title="Managed decompiler supports .NET PE assemblies; native ELF analysis is planned for M5"
+                title="Only .NET PE assemblies and Linux ELF x86-64 binaries are supported now; PE native analysis is M7"
               >
-                Native (M5)
+                Unsupported format
               </button>
             </div>
           </div>
@@ -855,6 +1024,268 @@ onBeforeUnmount(() => {
         </p>
       </template>
     </article>
+
+    <article class="card native-loader-card">
+      <div class="card-head">
+        <div>
+          <h3>Native ELF workbench (M5)</h3>
+          <p class="muted native-lede">
+            Open a Linux x86-64 ELF executable or shared object. GameBench reads
+            ELF sections/segments/symbols/imports/relocations/strings, recovers
+            functions and CFG with a deterministic x86-64 decoder, lifts common
+            instructions to pseudo-C, and falls back to annotated assembly for
+            unsupported operations.
+          </p>
+        </div>
+      </div>
+      <div class="open-row">
+        <div class="grow">
+          <label class="field" for="native-path">Native ELF path</label>
+          <input
+            id="native-path"
+            v-model="nativePathInput"
+            type="text"
+            placeholder="/path/to/game/GameAssembly.so or game executable"
+            :disabled="busy"
+            spellcheck="false"
+            @keyup.enter="openNativeBinary()"
+          />
+        </div>
+        <button class="primary" :disabled="busy" @click="openNativeBinary()">
+          {{ nativeBusy ? "Analyzing ELF…" : "Open native ELF" }}
+        </button>
+        <button
+          v-if="nativeId"
+          class="ghost danger"
+          :disabled="busy"
+          @click="closeNativeBinary"
+        >
+          Close
+        </button>
+      </div>
+      <p v-if="nativeError" class="error">{{ nativeError }}</p>
+      <div v-if="nativeInfo" class="assembly-info native-info">
+        <div>
+          <span class="label">Binary</span>
+          <span class="mono">{{ nativeInfo.fileName }} · {{ nativeInfo.elfType }} · {{ nativeInfo.machine }}</span>
+        </div>
+        <div>
+          <span class="label">Entry</span>
+          <span class="mono">{{ nativeInfo.entryPoint }}</span>
+        </div>
+        <div>
+          <span class="label">Image</span>
+          <span>{{ nativeInfo.sectionCount }} sections · {{ nativeInfo.segmentCount }} segments · {{ nativeInfo.symbolCount }} symbols · {{ nativeInfo.relocationCount }} relocations</span>
+        </div>
+        <div>
+          <span class="label">Analysis</span>
+          <span>{{ nativeInfo.functionCount }} functions ({{ nativeInfo.analyzedFunctionCount }} analyzed{{ nativeInfo.functionListTruncated ? ", capped" : "" }}) · {{ nativeInfo.stringCount }} strings</span>
+        </div>
+        <div>
+          <span class="label">Imports</span>
+          <span class="import-chips">
+            <span v-for="imp in nativeInfo.imports" :key="imp.name" class="mono field-chip">
+              {{ imp.name }}<template v-if="imp.stubAddress"> @ {{ imp.stubAddress }}</template>
+            </span>
+          </span>
+        </div>
+        <div>
+          <span class="label">Path</span>
+          <span class="mono path-text">{{ nativeInfo.path }}</span>
+        </div>
+      </div>
+    </article>
+
+    <div v-if="nativeId && nativeInfo" class="workbench native-workbench">
+      <article class="card browser-card">
+        <div class="card-head">
+          <h3>Native functions</h3>
+          <button class="ghost small" :disabled="busy" @click="loadNativeFunctions(true)">
+            Refresh
+          </button>
+        </div>
+        <div class="filter-row">
+          <input
+            v-model="nativeFunctionFilter"
+            type="text"
+            placeholder="filter name or address…"
+            :disabled="busy"
+            spellcheck="false"
+            @keyup.enter="loadNativeFunctions(true)"
+          />
+          <button class="ghost small" :disabled="busy" @click="loadNativeFunctions(true)">
+            Filter
+          </button>
+        </div>
+        <p v-if="nativeFunctionsError" class="error">{{ nativeFunctionsError }}</p>
+        <div class="item-list native-function-list">
+          <button
+            v-for="fn in nativeFunctions"
+            :key="fn.address"
+            class="list-item"
+            :class="{ active: nativeSelectedFunction?.address === fn.address }"
+            :disabled="busy"
+            @click="selectNativeFunction(fn)"
+          >
+            <span class="item-main mono">{{ fn.address }} · {{ fn.name }}</span>
+            <span class="item-meta">
+              {{ fn.source }}<template v-if="fn.isExported"> · exported</template> · {{ fn.size }} bytes
+            </span>
+          </button>
+        </div>
+        <p v-if="!nativeFunctions.length && !nativeFunctionsBusy" class="muted">
+          No native functions matched.
+        </p>
+        <div v-if="nativeFunctions.length < nativeFunctionTotal" class="actions">
+          <button class="ghost" :disabled="busy" @click="loadNativeFunctions(false)">
+            Load more ({{ nativeFunctionTotal - nativeFunctions.length }} left)
+          </button>
+        </div>
+      </article>
+
+      <article class="card detail-card native-detail-card">
+        <p v-if="nativeFunctionError" class="error">{{ nativeFunctionError }}</p>
+        <p v-else-if="nativeFunctionBusy" class="muted">Lifting native function…</p>
+        <template v-else-if="nativeSelectedFunction">
+          <div class="output-head">
+            <div>
+              <h3>{{ nativeSelectedName || nativeSelectedFunction.name }}</h3>
+              <p class="muted mono">
+                {{ nativeSelectedFunction.address }} · {{ nativeSelectedFunction.size }} bytes ·
+                {{ nativeSelectedFunction.source }}<template v-if="nativeSelectedFunction.isExported"> · exported</template>
+              </p>
+            </div>
+            <div class="output-actions">
+              <span
+                class="chip"
+                :class="nativeSelectedFunction.fullySupported ? 'chip-ok' : 'chip-warn'"
+              >
+                {{ nativeSelectedFunction.fullySupported ? "supported subset" : `${nativeSelectedFunction.unsupportedCount} approximated` }}
+              </span>
+            </div>
+          </div>
+          <div class="pane">
+            <h4>Pseudo-C (best effort)</h4>
+            <pre class="code-block">{{ nativeSelectedFunction.pseudoC }}</pre>
+            <p class="muted hint">
+              Deterministic subset lifter: unsupported x86-64 instructions are
+              emitted as explicit comments and counted. Optimized/game code may
+              need the assembly listing; this is not a recompiler.
+            </p>
+          </div>
+          <div
+            v-if="nativeSelectedFunction.calls.length || nativeSelectedFunction.stringsReferenced.length"
+            class="pane"
+          >
+            <h4>Calls &amp; strings</h4>
+            <p v-if="nativeSelectedFunction.calls.length" class="muted native-meta-line">
+              Calls: <span class="mono">{{ nativeSelectedFunction.calls.join(", ") }}</span>
+            </p>
+            <p v-if="nativeSelectedFunction.stringsReferenced.length" class="muted native-meta-line">
+              Strings: <span class="mono">{{ nativeSelectedFunction.stringsReferenced.join(" | ") }}</span>
+            </p>
+          </div>
+          <div
+            v-if="nativeSelectedFunction.callers.length || nativeSelectedFunction.references.length"
+            class="pane"
+          >
+            <h4>Xrefs</h4>
+            <p v-if="nativeSelectedFunction.callers.length" class="muted native-meta-line">
+              Callers:
+              <span v-for="caller in nativeSelectedFunction.callers" :key="`${caller.fromAddress}-${caller.kind}`" class="mono native-ref-chip">
+                {{ caller.fromFunction }} @ {{ caller.fromAddress }}
+              </span>
+            </p>
+            <p v-if="nativeSelectedFunction.references.length" class="muted native-meta-line">
+              References:
+              <span v-for="(ref, index) in nativeSelectedFunction.references" :key="`${ref.fromAddress}-${ref.kind}-${index}`" class="mono native-ref-chip">
+                {{ ref.kind }} → {{ ref.targetLabel }}
+              </span>
+            </p>
+          </div>
+          <div class="pane">
+            <h4>CFG ({{ nativeSelectedFunction.blocks.length }} blocks)</h4>
+            <ul class="xref-list native-block-list">
+              <li v-for="block in nativeSelectedFunction.blocks" :key="block.start">
+                <span class="mono">L_{{ block.start }}</span>
+                → <span class="mono">{{ block.successors.join(", ") || (block.isReturn ? "return" : "—") }}</span>
+                <span class="muted">
+                  {{ block.instructionCount }} instr<template v-if="block.hasUnsupported"> · unsupported</template>
+                </span>
+              </li>
+            </ul>
+          </div>
+        </template>
+        <p v-else class="muted empty">
+          Select a native function to see its pseudo-C, CFG, xrefs and assembly.
+        </p>
+      </article>
+
+      <article class="card output-card native-output-card">
+        <template v-if="nativeSelectedFunction">
+          <div class="pane">
+            <h4>Assembly ({{ nativeSelectedFunction.instructions.length }} instructions)</h4>
+            <div class="il-wrap">
+              <table class="il-table">
+                <thead>
+                  <tr><th>Address</th><th>Bytes</th><th>Instruction</th><th>Note</th></tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="instruction in nativeSelectedFunction.instructions"
+                    :key="instruction.address"
+                    :class="{ 'native-unsupported-row': instruction.unsupported }"
+                  >
+                    <td class="mono">{{ instruction.address }}</td>
+                    <td class="mono">{{ instruction.bytes }}</td>
+                    <td class="mono">{{ instruction.text }}</td>
+                    <td class="muted">{{ instruction.annotation || "" }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
+        <p v-else class="muted empty">
+          Assembly listing appears once a native function is selected.
+        </p>
+      </article>
+
+      <article class="card output-card native-strings-card">
+        <div class="card-head">
+          <h3>Native strings ({{ nativeStringTotal }})</h3>
+          <button class="ghost small" :disabled="busy" @click="loadNativeStrings(true)">
+            Refresh
+          </button>
+        </div>
+        <div class="filter-row">
+          <input
+            v-model="nativeStringFilter"
+            type="text"
+            placeholder="filter .rodata strings…"
+            :disabled="busy"
+            spellcheck="false"
+            @keyup.enter="loadNativeStrings(true)"
+          />
+          <button class="ghost small" :disabled="busy" @click="loadNativeStrings(true)">
+            Filter
+          </button>
+        </div>
+        <p v-if="nativeStringsError" class="error">{{ nativeStringsError }}</p>
+        <ul v-if="nativeStrings.length" class="native-strings-list">
+          <li v-for="item in nativeStrings" :key="item.address">
+            <span class="mono muted">{{ item.address }}</span>
+            <span class="mono native-string-value">{{ item.value }}</span>
+          </li>
+        </ul>
+        <p v-else-if="!nativeStringsBusy" class="muted empty">No strings matched.</p>
+        <div v-if="nativeStrings.length < nativeStringTotal" class="actions">
+          <button class="ghost" :disabled="busy" @click="loadNativeStrings(false)">
+            Load more ({{ nativeStringTotal - nativeStrings.length }} left)
+          </button>
+        </div>
+      </article>
+    </div>
 
     <div v-if="assemblyId" class="workbench">
       <article class="card browser-card">
@@ -1404,6 +1835,82 @@ onBeforeUnmount(() => {
 
 .manual-hint {
   margin: 8px 0 0;
+}
+
+.native-loader-card {
+  margin-bottom: 18px;
+}
+
+.native-lede {
+  margin: 0;
+  max-width: 760px;
+  font-size: 0.84rem;
+}
+
+.native-info {
+  margin-top: 12px;
+}
+
+.import-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.native-workbench {
+  margin-bottom: 18px;
+}
+
+.native-function-list {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.native-meta-line {
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+.native-ref-chip {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.14);
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+
+.native-block-list {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.native-unsupported-row td {
+  background: rgba(245, 158, 11, 0.13);
+}
+
+.native-strings-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 5px;
+  max-height: 280px;
+  overflow: auto;
+  font-size: 0.78rem;
+}
+
+.native-strings-list li {
+  display: flex;
+  gap: 10px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.native-string-value {
+  overflow-wrap: anywhere;
 }
 
 .open-row,

@@ -21,7 +21,7 @@ note() { echo "gamebench-install: $*"; }
 usage() {
   cat <<'EOF'
 usage: install.sh [options]
-  --version TAG       release tag to install, e.g. v0.5.1 or 0.5.1 (default: latest)
+  --version TAG       release tag to install, e.g. v0.6.0 or 0.6.0 (default: latest)
   --dir DIR           app install dir for gamebench + dotnet/ (default: ~/.local/share/gamebench)
   --bin-dir DIR       where to place the gamebench symlink (default: ~/.local/bin)
   --no-path           don't add --bin-dir to PATH in your shell rc
@@ -36,7 +36,7 @@ env: GAMEBENCH_REPO, GAMEBENCH_VERSION, GAMEBENCH_INSTALL_DIR, GAMEBENCH_BIN_DIR
 examples:
   curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
   wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
-  curl -fsSL .../install.sh | bash -s -- --version v0.5.1 --no-path
+  curl -fsSL .../install.sh | bash -s -- --version v0.6.0 --no-path
 EOF
 }
 

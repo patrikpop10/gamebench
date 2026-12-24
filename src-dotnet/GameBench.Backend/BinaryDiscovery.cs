@@ -96,6 +96,7 @@ internal static class BinaryDiscovery
                 ["source"] = candidate.Source,
                 ["kind"] = candidate.Kind,
                 ["isManaged"] = candidate.IsManaged,
+                ["isElf"] = IsElfFile(candidate.Path),
                 ["sizeBytes"] = candidate.SizeBytes,
             });
         }
@@ -249,6 +250,21 @@ internal static class BinaryDiscovery
         }
 
         return (candidates, il2cppLikely, managedDirectory);
+    }
+
+    internal static bool IsElfFile(string path)
+    {
+        try
+        {
+            using FileStream stream = File.OpenRead(path);
+            Span<byte> magic = stackalloc byte[4];
+            return stream.Read(magic) == 4 &&
+                   magic[0] == 0x7F && magic[1] == (byte)'E' && magic[2] == (byte)'L' && magic[3] == (byte)'F';
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool ProbeManaged(string path)

@@ -420,6 +420,7 @@ export interface DecompilerBinaryCandidate {
   source: string;
   kind: "managed" | "native" | string;
   isManaged: boolean;
+  isElf?: boolean;
   sizeBytes: number;
 }
 
@@ -436,4 +437,115 @@ export interface DecompilerDiscoveryResponse {
   managedCount: number;
   nativeCount: number;
   candidates: DecompilerBinaryCandidate[];
+}
+
+export interface NativeImportJson {
+  name: string;
+  gotAddress: string;
+  stubAddress: string;
+}
+
+export interface NativeSectionJson {
+  name: string;
+  type: number;
+  flags: string;
+  address: string;
+  size: number;
+}
+
+export interface NativeBinaryInfoJson {
+  path: string;
+  fileName: string;
+  elfType: string;
+  machine: string;
+  entryPoint: string;
+  sectionCount: number;
+  segmentCount: number;
+  symbolCount: number;
+  functionCount: number;
+  analyzedFunctionCount: number;
+  functionListTruncated: boolean;
+  importCount: number;
+  relocationCount: number;
+  stringCount: number;
+  imports: NativeImportJson[];
+  sections: NativeSectionJson[];
+}
+
+export interface NativeLoadResponse {
+  binaryId: string;
+  info: NativeBinaryInfoJson;
+}
+
+export interface NativeFunctionSummaryJson {
+  address: string;
+  name: string;
+  size: number;
+  source: string;
+  isExported: boolean;
+}
+
+export interface NativeFunctionsResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  functions: NativeFunctionSummaryJson[];
+}
+
+export interface NativeInstructionJson {
+  address: string;
+  length: number;
+  bytes: string;
+  mnemonic: string;
+  operands: string;
+  text: string;
+  unsupported: boolean;
+  annotation: string | null;
+}
+
+export interface NativeBasicBlockJson {
+  start: string;
+  end: string;
+  successors: string[];
+  isReturn: boolean;
+  hasUnsupported: boolean;
+  instructionCount: number;
+}
+
+export interface NativeXrefJson {
+  fromAddress: string;
+  fromFunction: string;
+  toAddress: string;
+  kind: string;
+  targetLabel: string;
+}
+
+export interface NativeFunctionDetailResponse {
+  address: string;
+  name: string;
+  size: number;
+  source: string;
+  isExported: boolean;
+  fullySupported: boolean;
+  unsupportedCount: number;
+  pseudoC: string;
+  assembly: string;
+  calls: string[];
+  stringsReferenced: string[];
+  blocks: NativeBasicBlockJson[];
+  references: NativeXrefJson[];
+  callers: NativeXrefJson[];
+  instructions: NativeInstructionJson[];
+}
+
+export interface NativeStringEntry {
+  address: string;
+  value: string;
+}
+
+export interface NativeStringsResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  strings: NativeStringEntry[];
 }

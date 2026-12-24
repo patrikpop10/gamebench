@@ -3,7 +3,7 @@
 Local-first game workbench: **process memory scanner + decompiler + patch/recompile** for single-player games.
 Design contract: [`docs/SPEC.md`](docs/SPEC.md); usage/runbook: [`docs/USAGE.md`](docs/USAGE.md).
 
-Status right now: **M0–M4 implemented.**
+Status right now: **M0–M5 implemented.**
 M0: in-process Tauri ⇄ C# bridge + Vue shell. M1: process scanner core (attach/maps/typed/string/pattern scans,
 refine, progress/cancel/paging, Scanner UI). M2: watchlist edit/undo/freeze + saved tables + checksummed
 snapshot files/diff + pointer-chain scan. M3: **managed .NET decompiler workbench** (read local assembly with
@@ -16,21 +16,25 @@ Scanner usability: smart multi-type scans with candidate groups, writable-only s
 Refresh values, quick refine/undo, range/percentage helpers, and a cleaner process picker. Decompiler: Open from a
 running game discovers its executable, game folder, mapped DLL/EXE files and Unity `Managed` assemblies automatically
 (and flags IL2CPP/native games); tab views stay mounted so switching tabs keeps the attached process, scan results,
-and loaded assembly. M5+ (native decompiler/patch) remain planned.
+and loaded assembly. M5: **native ELF decompiler-lite** — zero-copy ELF64 x86-64 loader (sections/segments/symbols/
+imports/relocations/strings), deterministic x86-64 decoder, function + recursive-descent CFG recovery, call/data/
+string xrefs, pseudo-C subset lifter with explicit unsupported fallback, assembly listing, strings/functions/imports
+workbench, per-binary analysis cache; native ELF candidates discovered from the running game open directly.
+M6+ (native live patch/debug/modules) remain planned.
 
 ## What is in this repo
 
 | Path | What |
 |---|---|
-| `docs/SPEC.md` | Product/architecture/milestone contract (M0–M4 implemented, M5+ planned) |
+| `docs/SPEC.md` | Product/architecture/milestone contract (M0–M5 implemented, M6+ planned) |
 | `docs/USAGE.md` | Runbook: app, scanner, watchlist, pointers, snapshots, decompiler, handlers, packaging, troubleshooting |
-| `src/` | Vue 3 + Vite + TypeScript frontend (Bridge demo / Memory scanner / Watchlist / Decompiler tabs) |
+| `src/` | Vue 3 + Vite + TypeScript frontend (Memory scanner / Watchlist / Decompiler tabs; Bridge demo removed) |
 | `src-tauri/` | Tauri 2 Rust shell; exposes `dotnet_invoke` and forwards C# events to the webview |
-| `src-dotnet/GameBench.Backend/` | C# backend loaded by the Tauri host; scanner/watch/table/snapshot/decompiler/patch handlers |
-| `src-dotnet/GameBench.Engine/` | Anvil-based engine: process/scan/watch support, snapshots, pointers, managed metadata/IL/decompiler |
+| `src-dotnet/GameBench.Backend/` | C# backend loaded by the Tauri host; scanner/watch/table/snapshot/decompiler/patch/native handlers |
+| `src-dotnet/GameBench.Engine/` | Anvil-based engine: process/scan/watch support, snapshots, pointers, managed metadata/IL/decompiler, native ELF/x86-64 analysis/lifter |
 | `src-dotnet/GameBench.Compiler/` | Roslyn C# method compile against an auto-generated type stub + Mono.Cecil method-body patcher |
-| `tests/GameBench.Engine.Tests/` + `tests/GameBench.ScanFixture/` + `tests/GameBench.DecompilerFixture/` | Engine tests against controlled child process + compiled C# corpus |
-| `tests/GameBench.Backend.Tests/` | Bridge-handler tests (`scanner.*`, `watch.*`, `tables.*`, snapshots, pointers, `decompiler.*` incl. patch/backup/revert + method linking) |
+| `tests/GameBench.Engine.Tests/` + `tests/GameBench.ScanFixture/` + `tests/GameBench.DecompilerFixture/` + `tests/GameBench.NativeFixture/` | Engine tests against controlled child process + compiled C# corpus + compiled C ELF corpus |
+| `tests/GameBench.Backend.Tests/` | Bridge-handler tests (`scanner.*`, `watch.*`, `tables.*`, snapshots, pointers, `decompiler.*` incl. patch/backup/revert + discovery/linking, `native.*`) |
 
 The reusable bridge lives in its own sibling repo: [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md)
 (Rust host crate `rust/`, C# runtime `dotnet/TauriCSharpBridge/`, sample backend, tests, smoke script).
@@ -50,13 +54,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.5.1`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.6.0`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.5.1 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.6.0 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -171,6 +175,10 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 | `decompiler.applyPatch` | compile + patch method body into the DLL on disk; backup, journal record, reload; returns diagnostics/patch/`restartRequired` |
 | `decompiler.patches` | list active/reverted patch records for an assembly (`assemblyId?`) from the journal |
 | `decompiler.revertPatch` | restore a patch's backup after hash checks (`patchId`), reloading mapped assemblies |
+| `native.load` / `close` | open/close a native ELF64 x86-64 binary (`path`) -> `binaryId` + ELF/analysis metadata |
+| `native.functions` | paged/filtered recovered native functions (`binaryId`, `filter?`, `offset?`, `limit?`) |
+| `native.function` | pseudo-C, CFG blocks, assembly instructions, calls, xrefs/callers, strings for a native function (`binaryId`, `address`) |
+| `native.strings` | paged/filtered printable `.rodata` strings of a native binary (`binaryId`, `filter?`, `offset?`, `limit?`) |
 
 Progress is emitted as the Tauri event `scanner.progress`
 (`{ kind, operationId, sessionId, workDone, workTotal, hitCount }`; `kind` = `scan`/`refine`/`refresh`/`pointer`). Value types: `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`,
@@ -217,11 +225,20 @@ a managed-probe chip. Managed candidates open with one click; native files are l
 rows and loaded assembly. Tests: 2 new backend discovery tests (current-process discovery + managed/IL2CPP candidate
 collection); 22 engine + 19 backend = 41.
 
+**M5 native ELF decompiler-lite (v0.6.0):** the Decompiler tab also has a **Native ELF workbench**: open a Linux
+x86-64 executable/`.so` manually or click **Open ELF** on a discovered native candidate (including Go Next's
+`GameAssembly.so`/executable). It shows ELF metadata/imports, searchable recovered functions, a pseudo-C subset,
+CFG blocks, calls/strings/xrefs/callers, an assembly instruction table with explicit unsupported annotations, and
+filterable `.rodata` strings. Deterministic; unsupported instructions are never silently guessed. 4 new engine tests
+(ELF metadata/imports/strings, decoder ops/fuzz fallback, function/CFG/xref/pseudo-C corpus, malformed/wrong-arch)
++ 2 new backend handler tests (`native.*` round-trip/errors) → **26 engine + 21 backend = 47 tests**. The Bridge demo
+tab was removed (the bridge remains exercised by backend handlers/tests and the sibling bridge smoke).
+
 ## Tests / checks
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 22 engine tests + 19 backend handler tests = 41
+dotnet test GameBench.slnx             # 26 engine tests + 21 backend handler tests = 47
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh
@@ -239,7 +256,13 @@ disassembly covers all 226 `OpCodes` with resolved tokens/strings/branch targets
 (straight-line getters/setters/arithmetic/field access/calls produce plain assignments/returns; branches/loops
 emit labels + `goto IL_xxxx`; array/string-interpolation lowering and rare opcodes are annotated as approximated).
 Xrefs are intra-assembly MethodDef-token matches; no persistent analysis cache or PDB local names yet (locals are
-`v0…`, parameters use metadata names).
+`v0…`, parameters use metadata names). **M5 native ELF:** `ElfBinary` maps the file via Anvil `MemoryMap` and parses
+ELF64 x86-64 headers/sections/segments/symbols/dynsym/relocations/PLT imports/`.rodata` strings; `X64Decoder` is a
+hand-written decoder subset; `NativeBinary` recovers functions from symbols/entry/call targets and CFG blocks by
+recursive descent, collects call/jump/string/data xrefs and callers, and caches per-binary analysis; `NativeLifter`
+emits deterministic pseudo-C (`local_*`, ABI `argN`, calls, compares/branches, arithmetic, `goto` labels) with
+explicit `// unsupported:` comments + counts and full annotated assembly listing. Unsupported/unknown opcodes fall
+back to `db` rows rather than guessing; no persistent disk analysis cache yet; native live patching is M6.
 
 **M4 edit/patch behavior & limits:** `DecompilerView` offers **Edit & compile** on a selected method (pre-filled
 with a valid C# method template), **Preview compile** diagnostics mapped to the user snippet, and **Apply patch to

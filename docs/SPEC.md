@@ -1,11 +1,11 @@
 # GameBench — local game workbench (SPEC)
 
-Status: **M0 + M1 + M2 + M3 + M4 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0), memory scanner core
+Status: **M0–M5 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0), memory scanner core
 (M1), watch/edit/freeze + snapshots/diff + saved tables + pointer scan (M2), managed .NET metadata/IL +
 decompiler workbench (M3), and managed edit/compile/apply + decompiled ↔ live memory links (M4) are built;
-M5+ (native decompiler/patch/modules) remain planned. Reusable bridge:
+M6+ (native live patch/debug/modules) remain planned. Reusable bridge:
 [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation notes: §10 (M1), §11 (M2),
-§12 (M3), §13 (M4).
+§12 (M3), §13 (M4), §14 (M5).
 
 Working name: **GameBench** (placeholder; rename before any public release).
 
@@ -248,7 +248,7 @@ All binary formats are little-endian, versioned, with explicit sizes and CRC32 (
 | **M2 — Watch/freeze/snapshots/pointer scan** ✅ | Watchlist, freeze/edit with undo, snapshots + diff, saved tables, pointer-chain scan | Persistence round-trip + kill recovery; permission-failure UX; no GC hot-path leaks — **met**: 4 new engine tests (ValueCodec, pointer chain, GBS1 snapshot save/load/diff/corruption) + 4 new backend handler tests (watch/freeze/undo/remove, tables round-trip, snapshot diff, pointer scan), atomic temp-replace writes/CRC; §11 |
 | **M3 — Managed decompiler (metadata/IL)** ✅ | ECMA-335 reader, IL disassembly, C# decompilation for common patterns, assembly tree/search/xrefs, analysis cache | Corpus of compiled C# methods with normalized expectations; malformed assembly fuzz; viewer UI — **met except persistent analysis cache (deferred)**: 6 managed tests (IL decoder, metadata/search, straight-line decompile, branch/loop labels, xrefs, malformed fuzz), 2 backend handler tests (`decompiler.*`), Decompiler UI tab; metadata tables via in-box `System.Reflection.Metadata` over Anvil `MemoryMap`, IL decode via Anvil `BinReader`; §12 |
 | **M4 — Managed edit/compile/apply + linking** ✅ | In-app edit, Roslyn compile helper + diagnostics, DLL replace/backup/journal, restart/hot-load path; decompiled ↔ live memory links | End-to-end modify a sample C# game/test assembly, load, verify in memory; backup/revert tests — **met**: Roslyn compile preview + mapped diagnostics, Mono.Cecil method-body patch, atomic DLL replace, backup copy + JSONL journal + hash-guarded revert, patched fixture method executed in a collectible load context, original hash restored on revert, watch ↔ method links persisted in tables; restart-required semantics (no hot-load yet); §13 |
-| **M5 — Native ELF decompiler-lite** | ELF loader, x86-64 decoder, CFG/function recovery, xrefs/strings, IR + pseudo-C for common ops with asm fallback; analysis cache | Corpus of compiled C snippets; deterministic analysis; graceful unsupported-op fallback |
+| **M5 — Native ELF decompiler-lite** ✅ | ELF loader, x86-64 decoder, CFG/function recovery, xrefs/strings, IR + pseudo-C for common ops with asm fallback; analysis cache | Corpus of compiled C snippets; deterministic analysis; graceful unsupported-op fallback — **met**: `ElfBinary` + `X64Decoder` + `NativeBinary` + `NativeLifter`, compiled C fixture corpus with structural assertions, malformed/wrong-arch rejection, decoder random-byte fuzz, explicit unsupported `db`/comment fallback; per-loaded-binary analysis cache (persistent GBC1 cache deferred); native workbench UI + Open ELF; §14 |
 | **M6 — Native live patch/debug + mod modules** | Breakpoints/step/registers/watchpoints, byte patch assembler/trampolines, patch journal/revert; native mod module compile/inject (ELF) | Patch/verify/revert on fixture binaries/processes; crash-recovery of journal; updated demo game test |
 | **M7 — Proton/PE + polish** | PE/Wine/Proton support (analysis + memory + patch strategy), rich UI linking/notes/export, performance/hardening | Proton fixture; full e2e; perf/RSS budgets; security/robustness review |
 | **M8 — Release hardening** | Packaging, installer, docs/user guide, CI, AotSmoke for standalone engine binaries, permissions guidance | Package launch test; all gates green; known limits documented |
@@ -287,8 +287,8 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - **Anti-cheat/online games** unsupported; tool should refuse/warn for protected processes where detectable and
   document the single-player/offline boundary.
 - **Name & branding:** `GameBench` is a placeholder.
-- **Next step:** M5/M6 native milestones (ELF decompiler-lite, native live patch/debug/modules); managed
-  hot-load, richer properties/generics editing, and persistent analysis cache can follow as hardening.
+- **Next step:** M6 native live patch/debug + mod modules; managed hot-load, persistent analysis caches, richer
+  property/generic editing, PE/Proton support can follow as hardening.
 
 ---
 
@@ -626,3 +626,57 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
   check the active tab.
 - Tests: `Discover_CurrentProcess_ReturnsExecutableAndCandidates`, `CollectCandidates_FindsManagedGameAssembliesAndIl2CppMarkers`
   (temp Mono-style + IL2CPP-style game folders); totals 22 engine + 19 backend = 41 tests.
+
+---
+
+## 14. M5 implementation notes (done)
+
+**Shipped**
+
+- Engine (`src-dotnet/GameBench.Engine/`):
+  - `ElfBinary` — opens ELF64 little-endian x86-64 with Anvil `MemoryMap`; validates magic/class/endian/version/machine
+    (graceful `InvalidDataException` for malformed/wrong-arch/truncated); parses program headers, section headers
+    (names/flags/addr/offset/size/link/info/entsize), `.symtab`/`.dynsym` symbols via linked string tables, `.rela.*`
+    relocations, PLT stub mapping (`ff 25 disp32` -> GOT relocation symbol), imports (normalized base names), and
+    printable `.rodata` strings; virtual read + executable/mapped address queries.
+  - `X64Decoder` — hand-written deterministic decoder subset: legacy/REX/66/F2/F3 prefixes, ModRM/SIB/displacements
+    (incl. RIP-relative), common ALU/mov/lea/movsx/movzx/imul/shift/group/test/cmp/jcc/jmp/call/push/pop/ret/leave/
+    setcc/cmov/in/out? (no) plus SSE move/xor/add and CET endbr no-ops; unknown/truncated encodings return an explicit
+    unsupported `db` instruction with reason/length (never panic/guess).
+  - `NativeBinary` — function discovery from defined FUNC symbols, ELF entry, and direct call targets (recursive
+    reachable, max 1000 functions); recursive-descent CFG blocks (max 512/function, 512 instr/block) with branch/
+    fallthrough edges; direct call/jump/string/data RIP-relative xrefs + caller index; per-binary analysis cache;
+    summary/info counts; paged/filtered functions and strings; function detail with pseudo-C, assembly text, blocks,
+    instructions, calls, references/callers.
+  - `NativeLifter` — deterministic pseudo-C subset: ABI arg register expressions, stack locals `local_<off>`,
+    symbolic regs, mov/movzx/movsx/lea, add/sub/imul/and/or/xor/shifts/inc/dec/not/neg, cmp/test + jcc conditions,
+    push/pop frame tracking, direct/indirect calls with argument expressions, goto labels for CFG, return; explicit
+    `// unsupported:` comments and counts for rare/SSE/cmov/etc; full annotated assembly fallback.
+- Backend (`NativeService` + `NativeHandlers`) — `native.load` (path validation, ELF errors -> bridge errors, info +
+  imports/sections), `native.functions`, `native.function`, `native.strings`, `native.close` with per-binary cache;
+  binary discovery candidates gain `isElf`; UI opens native ELF from discovery or path.
+- Frontend: Bridge demo tab removed (three tabs: Memory scanner / Watchlist / Decompiler; default Scanner); Decompiler
+  adds **Native ELF workbench** (path open, ELF/imports info, filterable function list with paging, pseudo-C/calls/
+  strings/xrefs/callers/CFG/assembly table with unsupported highlighting, filterable `.rodata` strings) and **Open
+  ELF** on discovered native candidates; IL2CPP notice updated to guide opening native ELF.
+- Tests/fixtures: `tests/GameBench.NativeFixture/native_fixture.c` compiled at test time (`gcc`/`clang`, `-O0
+  -fno-pie -no-pie -fno-asynchronous-unwind-tables -fno-stack-protector -fcf-protection=none`); engine
+  `NativeBinaryTests` 4 tests (ELF metadata/imports/strings/relocations, decoder ops/fuzz fallback, full fixture
+  function/CFG/xref/pseudo-C assertions, malformed/wrong-arch rejection); backend `NativeHandlerTests` 2 tests
+  (`native.*` round-trip, invalid inputs/errors). Totals: **26 engine + 21 backend = 47 tests**, Debug + Release green.
+
+**Honest gaps / deviations**
+
+- Decoder/lifter is intentionally a subset: common compiler output works (fixture corpus at -O0), but optimized C++
+    game code with heavy SSE/AVX, jump tables, exceptions, varargs, C++ virtual dispatch, and indirect flows will
+    show annotated unsupported instructions or skip edges; indirect jump tables are not resolved into CFG edges.
+- Pseudo-C is best-effort symbolic lifting (not typed SSA); register/stack names are heuristic (`argN`/`local_X`/`rax`),
+    call argument counts come from assigned ABI registers, no type/signature recovery; assembly listing is the
+    source of truth when `N approximated` is shown.
+- Function analysis is capped (1000 functions, 512 blocks/function, 512 instructions/block); stripped huge binaries
+    list reachable functions from entry/call targets within the cap; persistent GBC1 disk analysis cache is deferred
+    (analysis cached per loaded `NativeBinary` in memory).
+- ELF only (Linux x86-64 executable/shared object); no PE/Wine/Proton native analysis yet (M7). Import resolution
+    covers `.rela.plt`/PLT stubs; unusual PLT layouts may show `sub_...` labels instead of import names.
+- Native live patch/debug/module injection is M6; M5 is read-only analysis. Managed assembly workbench and native
+    workbench are separate states; native functions are not yet linked to live process addresses/watch items.

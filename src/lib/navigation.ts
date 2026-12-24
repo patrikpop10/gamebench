@@ -1,6 +1,6 @@
 import { reactive } from "vue";
 
-export type ViewId = "bridge" | "scanner" | "watchlist" | "decompiler";
+export type ViewId = "scanner" | "watchlist" | "decompiler";
 
 export interface DecompilerOpenRequest {
   id: number;
@@ -12,7 +12,7 @@ export const nav = reactive<{
   activeView: ViewId;
   decompilerRequest: DecompilerOpenRequest | null;
 }>({
-  activeView: "bridge",
+  activeView: "scanner",
   decompilerRequest: null,
 });
 
