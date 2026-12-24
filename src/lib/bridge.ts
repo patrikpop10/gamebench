@@ -102,10 +102,102 @@ export interface ScannerPageResponse {
 }
 
 export interface ScannerProgressEvent {
-  kind: "scan" | "refine";
+  kind: "scan" | "refine" | "pointer";
   operationId: string;
   sessionId: string;
   workDone: number;
   workTotal: number;
   hitCount: number;
+}
+
+export interface WatchItem {
+  id: string;
+  pid: number;
+  address: string;
+  valueType: ScannerValueType;
+  value: string;
+  frozen: boolean;
+  frozenValue: string | null;
+  notes: string;
+  error: string | null;
+}
+
+export interface WatchResponse {
+  watches: WatchItem[];
+  undoCount: number;
+  watch?: WatchItem;
+  undone?: boolean;
+  removed?: boolean;
+  restoredValue?: string;
+  address?: string;
+  loaded?: boolean;
+  saved?: boolean;
+  name?: string;
+  tables?: string[];
+  deleted?: boolean;
+}
+
+export interface TablesListResponse {
+  tables: string[];
+}
+
+export interface SnapshotInfo {
+  id: string;
+  label: string;
+  pid: number;
+  valueType: ScannerValueType;
+  savedAtUtc: string;
+  entryCount: number;
+  unreadableCount?: number;
+}
+
+export interface SnapshotSaveResponse {
+  saved: boolean;
+  snapshot: SnapshotInfo;
+}
+
+export interface SnapshotListResponse {
+  snapshots: SnapshotInfo[];
+}
+
+export interface SnapshotChange {
+  address: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface SnapshotEntryValue {
+  address: string;
+  value: string;
+}
+
+export interface SnapshotDiffResponse {
+  a: SnapshotInfo;
+  b: SnapshotInfo;
+  valueType: string;
+  changedCount: number;
+  addedCount: number;
+  removedCount: number;
+  previewLimit: number;
+  changed: SnapshotChange[];
+  added: SnapshotEntryValue[];
+  removed: SnapshotEntryValue[];
+}
+
+export interface PointerChainJson {
+  depth: number;
+  addresses: string[];
+  target: string;
+  baseRegion: string;
+}
+
+export interface PointerScanResponse {
+  operationId: string;
+  pid: number;
+  targetAddress: string;
+  maxDepth: number;
+  chainCount: number;
+  scannedBytes: number;
+  elapsedMs: number;
+  chains: PointerChainJson[];
 }

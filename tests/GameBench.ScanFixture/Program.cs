@@ -33,6 +33,10 @@ try
 
         BinaryPrimitives.WriteSingleLittleEndian(memory.Slice(0x400), 123.5f);
         BinaryPrimitives.WriteDoubleLittleEndian(memory.Slice(0x408), 456.75);
+
+        // Pointer chain: [base+0x610] -> base+0x600 -> base+0x100
+        BinaryPrimitives.WriteUInt64LittleEndian(memory.Slice(0x600), unchecked((ulong)(basePtr + 0x100)));
+        BinaryPrimitives.WriteUInt64LittleEndian(memory.Slice(0x610), unchecked((ulong)(basePtr + 0x600)));
     }
 
     Console.WriteLine($"READY {Environment.ProcessId} 0x{basePtr:X}");

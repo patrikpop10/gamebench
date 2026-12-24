@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-Options: `--version v0.1.3` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
+Options: `--version v0.2.0` (pin a release; tag or bare version), `--dir DIR`, `--bin-dir DIR`, `--no-path`,
 `--downloader curl|wget`, `--release-url URL` (mirror/testing; requires `--version`), `--uninstall`, `--help`.
 The installer verifies SHA-256 against `checksums.txt`, requires Linux x86-64 + `tar` + `sha256sum`/`shasum`,
 and smoke-checks `gamebench --version`. The installed app still needs the **.NET 11 runtime**
@@ -98,27 +98,65 @@ The **Bridge demo** tab exercises the Tauri ⇄ C# bridge:
 5. Typical workflow: scan for a known value (e.g. current health/ammo/gold), change events in-game, refine with
    `Changed` or `Increased`/`Decreased` until a small address list remains, then snapshot/edit what you need.
 
-The M1 scanner UI is **read-only** (scan/refine). The engine already exposes `ProcessSession.WriteMemory`
-(`process_vm_writev`) and the backend keeps a scan session per window; freeze/watch/snapshot-file/pointer-scan
-UI and editing controls are the planned M2 work. Scans operate on every readable region reported by
-`/proc/<pid>/maps`; large processes are scanned in 4 MiB chunks across worker threads with chunk-overlap
-handling for matches crossing boundaries.
+### 4.1 Watchlist tab — edit, undo, freeze, saved tables
+
+Click **Watch** on any result row to add that address to the watchlist (numeric scan types only). Open the
+**Watchlist** tab to manage it:
+
+- **Current value** refreshes automatically (~1 s poll; watch item errors show next to the address).
+- **Edit**: type a value and press `Set`; every write records an undo entry. **Undo last edit** (or
+  `watch.undo {id}`) restores the previous raw value and clears freeze on that item so the restored value is not
+  immediately overwritten.
+- **Freeze** checkbox starts/stops a ~20 Hz background write loop that keeps the value pinned; it writes
+  immediately on enable (optionally using the value you typed via `watch.freeze {id, enabled, value}`).
+- **Remove** drops an address; **Clear all** resets the watchlist + undo journal.
+- **Saved tables**: type a name and `Save table` writes a JSON file to
+  `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}/tables/`; **Load** restores entries (and tries to read
+  current values; optional PID override field for a restarted process) and **Delete** removes the file. Saves are
+  atomic (temp file + rename).
+
+### 4.2 Pointer scan
+
+From the **Memory scanner** tab, click **Pointers** on a result row (or type a `/proc` address in the pointer
+card). Choose `Max depth` (1–8) and `Max chains` (≤ 500) and run `Find pointers`. The engine scans 8-byte
+aligned words in writable readable memory for exact pointer values equal to the previous level's pointer slot,
+building chains ordered deepest-base → nearest-target → target. Results show each chain's addresses, depth, and
+the base address's region path; progress streams as `scanner.progress` `kind: "pointer"` and `Cancel` works.
+Exact-pointer depth-1/limit caveats: only aligned pointers in writable regions; high depths/many results are
+capped by `maxResults`.
+
+### 4.3 Snapshots & diff
+
+For a **numeric** scan session, the Snapshots card in the Memory scanner tab can `Save snapshot` with a label.
+The backend reads the live value of every hit address and writes a checksummed `GBS1` file under
+`.../data/snapshots/<id>.gbs` (magic/version/pid/type/timestamp/label/entries + CRC32; atomic temp-file replace).
+`Refresh snapshots` lists saved files; pick **Before (A)** and **After (B)** and press `Diff A → B` to see
+changed (address, old, new), added, and removed entries (first 500 preview each with totals). `Delete` removes a
+snapshot file. Corrupted/truncated files fail CRC validation instead of being silently accepted.
+
+The watchlist edits values through `process_vm_writev`; scans still cover all readable regions reported by
+`/proc/<pid>/maps` in 4 MiB chunks across worker threads (chunk overlap handles boundary matches). Snapshot/diff
+and watch editing require numeric value types (`U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`).
 
 ## 5. Where to change things
 
 | Goal | File |
 |---|---|
-| UI / demo panels | `src/App.vue`, `src/components/ScannerView.vue`, `src/style.css` |
+| UI / demo panels | `src/App.vue`, `src/components/ScannerView.vue`, `src/components/WatchlistView.vue`, `src/style.css` |
 | Frontend bridge helpers/types | `src/lib/bridge.ts` |
-| Add/change backend handlers | `src-dotnet/GameBench.Backend/BackendHandlers.cs`, `ScannerHandlers.cs` |
-| Scanner service (sessions/ops/progress/page) | `src-dotnet/GameBench.Backend/ScannerService.cs` |
+| Add/change backend handlers | `src-dotnet/GameBench.Backend/BackendHandlers.cs`, `ScannerHandlers.cs`, `WatchHandlers.cs` |
+| Scanner service (sessions/ops/progress/page/pointer/snapshots) | `src-dotnet/GameBench.Backend/ScannerService.cs` |
+| Watchlist service (edit/undo/freeze/tables) | `src-dotnet/GameBench.Backend/WatchService.cs`, `StoragePaths.cs` |
 | Process session (maps + libc read/write) | `src-dotnet/GameBench.Engine/ProcessSession.cs` |
 | Scan engine (SIMD search, worker rings, refine) | `src-dotnet/GameBench.Engine/ScanEngine.cs`, `ScanModels.cs` |
+| Value parsing/formatting | `src-dotnet/GameBench.Engine/ValueCodec.cs` |
+| Snapshot GBS1 store + diff | `src-dotnet/GameBench.Engine/SnapshotStore.cs` |
+| Pointer chain search | `src-dotnet/GameBench.Engine/PointerScanner.cs` |
 | Native entry points (`Invoke`/`Free`/`RegisterEmit`) | `src-dotnet/GameBench.Backend/BridgeEntry.cs` |
 | Tauri command + dotnet-dir resolution + event forwarding | `src-tauri/src/lib.rs` |
 | Tauri config (dev/build commands, window, resources) | `src-tauri/tauri.conf.json` |
 | Controlled test target | `tests/GameBench.ScanFixture/Program.cs` |
-| Scanner tests | `tests/GameBench.Engine.Tests/`, `tests/GameBench.Backend.Tests/` |
+| Engine/backend tests | `tests/GameBench.Engine.Tests/`, `tests/GameBench.Backend.Tests/` |
 | Reusable bridge internals | `../tauri-csharp-bridge/` (own repo, own docs/usage) |
 
 ### Add a request handler
@@ -233,6 +271,21 @@ the folder next to the executable first, then the bundled resource directory, th
 - **`Unknown scan session`** — the session was released or the backend restarted (window reload); run `Scan` again.
 - **Scan is slow or returns huge hit counts** — scanning covers all readable regions; narrow the value type, scan
   for a more distinctive value/pattern, or raise/lower `Max hits` to see truncation. Cancel stops the operation.
+- **Watch edit/freeze says permission denied** — same `process_vm_readv/writev` ptrace rules as scanning; use the
+  `ptrace_scope`/`CAP_SYS_PTRACE` fixes above. If the process exited, watch rows show a per-item error until you
+  clear/remove them (freeze loop retries and reports errors).
+- **Freeze/Undo behavior** — undo restores the previous value and clears freeze on that item to avoid the freeze
+  loop overwriting the restore. Freezing writes the frozen value every ~50 ms; editing while frozen updates the
+  frozen value to the new value.
+- **Saved tables/snapshots** — stored under `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}` (`tables/*.json`,
+  `snapshots/*.gbs`); set `GAMEBENCH_DATA_DIR` before launching `gamebench` to relocate. Loading a table with no
+  PID uses the saved PID; use the PID override field after a game restart (addresses may still move due to ASLR —
+  use pointer scan). Corrupt snapshot files fail CRC on load/list and are skipped in the listing.
+- **Snapshot/diff says numeric only** — snapshots currently support numeric scan sessions (`U8…F64`), not string
+  or byte-pattern sessions.
+- **Pointer scan returns nothing** — only 8-byte aligned exact pointers in writable readable regions are searched;
+  raise depth, check the target address, and remember pointers inside non-writable/module mappings are not
+  sources.
 
 ## 8. Project status
 
@@ -241,14 +294,19 @@ the folder next to the executable first, then the bundled resource directory, th
   Anvil `DynamicLibrary`), `ScanEngine` (`Anvil.Simd.SimdSpan` pattern search, `MpMcRing` job workers,
   `NativePool` buffers, typed/string/byte-pattern scans, refine predicates, cancel/progress), scanner handlers +
   `ScannerView.vue`, controlled fixture and 13 tests across engine/backend suites.
-- **M1.1 release fixes (0.1.3 → 0.1.3):** Tauri `custom-protocol` feature so the release binary embeds the
+- **M1.1 release fixes (0.1.2 → 0.1.3):** Tauri `custom-protocol` feature so the release binary embeds the
   frontend (fixes `Could not connect to localhost: Connection refused`); process list now includes
   `/proc/<pid>/cmdline` and auto-refreshes every 5s; early attach memory-access probe + actionable
   yama `ptrace_scope` / `CAP_SYS_PTRACE` errors; installer prints ptrace_scope note.
+- **M2 watch/edit/freeze/snapshots/pointer scan: done** — `WatchService` (watchlist edits + undo journal + 50 ms
+  freeze loop + saved JSON tables with atomic writes), `ValueCodec`, `SnapshotStore` (GBS1 + CRC32 via Anvil
+  `MemoryMap`/`BinReader`/`GrowBuffer`/`SimdSpan.Crc32` + atomic temp replace), `PointerScanner` (Anvil `FlatMap`
+  level index + `NativePool` chunk buffers), handlers (`watch.*`, `tables.*`, `scanner.pointerScan`,
+  `scanner.snapshot.*`), `WatchlistView.vue` tab + Scanner pointer/snapshot cards, fixture pointer chain, 14
+  engine + 7 backend tests = 21.
 - **Release pipeline: done (workflow)** — `.github/workflows/release.yml` on `v*` tags runs tests, builds the
   Tauri release binary + C# backend, packages `gamebench-<version>-linux-x64.tar.gz` + `checksums.txt`,
   publishes the GitHub Release, and verifies `scripts/install.sh` through raw curl/wget one-liners
   (`--downloader curl` / `--downloader wget`), latest resolution, and `--uninstall`. Tag version must match
   `src-tauri/Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`.
-- **Next (M2)**: watch/freeze/edit with undo journal, snapshot files + diff, saved tables, pointer scan; then
-  M3/M4 managed decompiler and M5/M6 native decompiler/patch milestones per [`SPEC.md`](SPEC.md).
+- **Next (M3)**: managed .NET metadata/IL reader + C# decompiler workbench (see [`SPEC.md`](SPEC.md) §5.1/M3).

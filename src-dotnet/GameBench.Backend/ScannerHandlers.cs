@@ -26,6 +26,20 @@ internal static class ScannerHandlers
                 sessionId: RequireString(p, "sessionId"),
                 offset: OptionalInt(p, "offset") ?? 0,
                 limit: Math.Clamp(OptionalInt(p, "limit") ?? 500, 1, 5000)))
+            .On("scanner.pointerScan", p => scanner.PointerScan(
+                pid: RequireInt(p, "pid"),
+                targetAddressText: RequireString(p, "targetAddress"),
+                maxDepth: Math.Clamp(OptionalInt(p, "maxDepth") ?? 3, 1, 8),
+                maxResults: Math.Clamp(OptionalInt(p, "maxResults") ?? 50, 1, 500),
+                operationId: OptionalString(p, "operationId")))
+            .On("scanner.snapshot.save", p => scanner.SaveSnapshot(
+                sessionId: RequireString(p, "sessionId"),
+                label: OptionalString(p, "label")))
+            .On("scanner.snapshot.list", _ => scanner.ListSnapshots())
+            .On("scanner.snapshot.diff", p => scanner.DiffSnapshots(
+                olderId: RequireString(p, "a"),
+                newerId: RequireString(p, "b")))
+            .On("scanner.snapshot.delete", p => scanner.DeleteSnapshot(RequireString(p, "id")))
             .On("scanner.cancel", p => scanner.Cancel(RequireString(p, "operationId")))
             .On("scanner.release", p => scanner.Release(RequireString(p, "sessionId")));
     }

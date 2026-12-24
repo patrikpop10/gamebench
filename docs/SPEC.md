@@ -1,8 +1,9 @@
 # GameBench — local game workbench (SPEC)
 
-Status: **M0 + M1 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0) and the memory scanner core (M1) are
-built; M2 (watch/freeze/snapshots/pointer scan) and the decompiler milestones (M3+) remain planned. Reusable bridge:
-[`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation notes: §10.
+Status: **M0 + M1 + M2 implemented.** The Tauri ⇄ C# bridge + Vue shell (M0), memory scanner core (M1), and
+watch/edit/freeze + snapshots/diff + saved tables + pointer scan (M2) are built; the decompiler milestones (M3+)
+remain planned. Reusable bridge: [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md); implementation
+notes: §10 (M1) and §11 (M2).
 
 Working name: **GameBench** (placeholder; rename before any public release).
 
@@ -242,7 +243,7 @@ All binary formats are little-endian, versioned, with explicit sizes and CRC32 (
 |---|---|---|
 | **M0 — Bridge + Vue shell** ✅ | Tauri 2 + Vue 3 app; in-process C# host via hostfxr; `dotnet_invoke`, C#→Rust events, handler registry; smoke example; Vue demo UI; this SPEC | Headless bridge smoke passes (`app.ping`, `app.echo`, error path, `demo.tick` event); `dotnet build GameBench.slnx`; `npm run build`; `cargo check`; app launches in dev |
 | **M1 — Process session + scan core** ✅ | Process picker/attach, maps parser, typed/pattern scans, refine predicates, results table, cancellation/progress; Scanner view in UI | Controlled target-process fixture; SIMD-vs-scalar differential tests; end-to-end invoke from Vue — **met** with fixture tests (10 engine + 3 backend), hostfxr probe (`scanner.processes/attach/scan/refine/release`), Vue Scanner view build; §10 |
-| **M2 — Watch/freeze/snapshots/pointer scan** | Watchlist, freeze/edit with undo, snapshots + diff, saved tables, pointer-chain scan | Persistence round-trip + kill recovery; permission-failure UX; no GC hot-path leaks |
+| **M2 — Watch/freeze/snapshots/pointer scan** ✅ | Watchlist, freeze/edit with undo, snapshots + diff, saved tables, pointer-chain scan | Persistence round-trip + kill recovery; permission-failure UX; no GC hot-path leaks — **met**: 4 new engine tests (ValueCodec, pointer chain, GBS1 snapshot save/load/diff/corruption) + 4 new backend handler tests (watch/freeze/undo/remove, tables round-trip, snapshot diff, pointer scan), atomic temp-replace writes/CRC; §11 |
 | **M3 — Managed decompiler (metadata/IL)** | ECMA-335 reader, IL disassembly, C# decompilation for common patterns, assembly tree/search/xrefs, analysis cache | Corpus of compiled C# methods with normalized expectations; malformed assembly fuzz; viewer UI |
 | **M4 — Managed edit/compile/apply + linking** | In-app edit, Roslyn compile helper + diagnostics, DLL replace/backup/journal, restart/hot-load path; decompiled ↔ live memory links | End-to-end modify a sample C# game/test assembly, load, verify in memory; backup/revert tests |
 | **M5 — Native ELF decompiler-lite** | ELF loader, x86-64 decoder, CFG/function recovery, xrefs/strings, IR + pseudo-C for common ops with asm fallback; analysis cache | Corpus of compiled C snippets; deterministic analysis; graceful unsupported-op fallback |
@@ -283,8 +284,71 @@ Engine building order is **M0 bridge (done) → M1/M2 memory scanner → M3/M4 m
 - **Anti-cheat/online games** unsupported; tool should refuse/warn for protected processes where detectable and
   document the single-player/offline boundary.
 - **Name & branding:** `GameBench` is a placeholder.
-- **Next step:** M2 (watch/freeze/edit with undo journal, snapshot files + diff, saved tables, pointer scan);
-  decompiler milestones stay parked behind this contract.
+- **Next step:** M3 (managed .NET metadata/IL reader + C# decompiler workbench); native decompiler milestones stay
+  parked behind this contract.
+
+---
+
+## 11. M2 implementation notes (done)
+
+**Shipped**
+
+- Engine (`src-dotnet/GameBench.Engine/`, still AnvilSharp.Toolkit 0.1.3):
+  - `ValueCodec` — shared numeric parse/format/width/mask + little-endian raw↔bytes conversion for all 10 numeric
+    types (used by watchers, snapshots, diff, pointer results; ScannerService hit formatting delegates to it).
+  - `SnapshotStore` — durable snapshot file format `GBS1`: magic `0x31534247`, version 1, pid, valueType,
+    timestamp-ms, varint label, entry count, `(address u64, raw u64)` table, trailing `SimdSpan.Crc32`; written
+    via Anvil `GrowBuffer` with atomic temp-file + rename; read via `MemoryMap.OpenRead` + `BinReader` with magic/
+    version/CRC/length validation; `Diff` merges sorted entries into changed/added/removed lists (rejects mixed
+    value types).
+  - `PointerScanner` — exact aligned (8-byte) pointer chain search over writable readable regions, depths 1–8,
+    maxResults ≤ 500; level index via `FlatMap<ulong,int,U64>`, chunk buffers via `NativePool` leases, cancellable,
+    throttled progress (`ScanProgress`); chains ordered deepest-base → nearest-target slot.
+  - `ProcessSession` additions: `/proc/<pid>/cmdline` in `ProcessInfo` (comm truncated names + command paths for
+    Proton/Wine/Flatpak), 4-arg `TryReadMemory(..., out errno)`, `DescribeMemoryAccessError(pid, errno)` with
+    actionable yama ptrace_scope / CAP_SYS_PTRACE guidance.
+- Backend (`src-dotnet/GameBench.Backend/`):
+  - `WatchService` — numeric watchlist (add/list/setValue/freeze/undo/remove/clear), undo journal (max 200, matches
+    by watch id or global last), 50 ms freeze loop with per-item errors/invalidated sessions, undo clears freeze on
+    the restored item, session cache; thread-safe via one lock (timer exceptions swallowed).
+  - Saved tables — JSON (version 1) under `StoragePaths.TablesDirectory` (`GAMEBENCH_DATA_DIR` override, default
+    `~/.local/share/gamebench/data/tables`), atomic temp write+rename, sanitized names, PID override on load,
+    saved value/frozen fallback, `tables.list/delete`.
+  - `ScannerService` additions — pointer scan with operation/cancel/progress (`kind: "pointer"`), chain addresses
+    hex + base region path; snapshot save/list/diff/delete with numeric-session guard, live-value reads per hit,
+    unreadable hit counting, permission error propagation, 500-row previews + totals, corrupt file listing skip;
+    `ScannerHandlers` registers `scanner.pointerScan` + `scanner.snapshot.*`.
+  - `WatchHandlers` — `watch.*`, `tables.*` JSON validation; `BackendHandlers` adds static `WatchService`.
+  - `DescribeProcess` probes memory access at Attach and returns permission error early; summary adds
+    `canReadMemory`.
+- Frontend:
+  - `WatchlistView.vue` tab — watch table (address/type/current/notes/error, edit input + Set, freeze checkbox,
+    remove), Undo last edit (count shown), Clear all, auto-refresh 1 s; saved tables card (save, load, delete,
+    optional PID override); notices/errors.
+  - `ScannerView.vue` — result rows have **Watch** and **Pointers** buttons; results notice; Pointer scan card
+    (target/depth/max chains, progress/cancel, chain list with region); Snapshots & diff card (label save, list,
+    Before/After selectors, Diff A→B, changed/added/removed tables, delete); auto-refresh processes remains.
+  - `bridge.ts` types for WatchResponse, Snapshot*, PointerScanResponse; `App.vue` third tab.
+- Fixture/tests: fixture pointer chain at `base+0x610 → base+0x600 → base+0x100`; engine tests 14 (added
+  ValueCodec, PointerScanner, SnapshotStore save/load/diff/corruption); backend tests 7 (added watch workflow +
+  freeze-reassert + undo, tables round-trip/sanitized name/delete, snapshots save/list/diff/delete, pointer scan
+  fixture chain). All 21 tests pass Debug + Release; native leak test still covers scan pools.
+
+**Honest gaps / notes**
+
+- Pointer scanner searches only **exact 8-byte aligned pointers in writable readable regions** (no offset scanning,
+  no module-relative base labels beyond reporting the deepest address's `/proc/pid/maps` region path, no multihop
+  offset chains like Cheat Engine's `base+offset` pointers). Good for heap/stack/global pointer chains; modules'
+  read-only pointer tables are not sources.
+- Freeze is a 50 ms timer loop; undo does not journal freeze ticks (explicit `setValue` edits only); undo clears
+  freeze on that item. Freeze/set writes use `process_vm_writev`; permission rules same as scanning.
+- Snapshot/diff supports numeric scan sessions only; snapshots store raw values read at save time (not full process
+  memory images), so the diff is over the scan's hit address set. Corrupt/truncated files fail CRC on load and are
+  skipped in lists. Atomic temp+rename is crash-safe on POSIX but not fsync-durable (same as table saves).
+- Saved tables use JSON (not binary `[NativeStruct]`); they store entries/types/notes/frozen display values and
+  PID(s), not pointer chains or process identity hashes.
+- Watch current values refresh by polling `watch.list` (~1 s in UI) rather than push events.
+- Decompiler/patch milestones (M3+) remain unimplemented and planned next.
 
 ---
 

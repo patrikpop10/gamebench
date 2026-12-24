@@ -3,23 +3,24 @@
 Local-first game workbench: **process memory scanner + decompiler + patch/recompile** for single-player games.
 Design contract: [`docs/SPEC.md`](docs/SPEC.md); usage/runbook: [`docs/USAGE.md`](docs/USAGE.md).
 
-Status right now: **M0 bridge + shell done; M1 memory scanner core implemented** (process discovery/attach,
-`/proc/<pid>/maps`, `process_vm_readv/writev`, typed/value-string/byte-pattern scans, refine predicates,
-progress events + cancel, results paging, Scanner UI, controlled fixture + tests). **M2** (freeze/edit UI,
-snapshots/diff, pointer scan) is next; the decompiler/patch milestones (M3+) remain parked.
+Status right now: **M0 bridge + shell, M1 memory scanner, M2 watch/edit/freeze/snapshots/pointer scan implemented.**
+M0: in-process Tauri ⇄ C# bridge + Vue shell. M1: process discovery/attach, `/proc/<pid>/maps`,
+`process_vm_readv/writev`, typed/string/byte-pattern scans, refine predicates, progress/cancel/paging, Scanner UI.
+M2: watchlist with edit + undo journal + freeze loop, saved tables, checksummed snapshot files + diff, pointer-chain
+scan, Watchlist tab + Scanner additions, controlled fixture + tests. Decompiler/patch milestones (M3+) remain planned.
 
 ## What is in this repo
 
 | Path | What |
 |---|---|
-| `docs/SPEC.md` | Product/architecture/milestone contract (M0/M1 implemented, M2+ planned) |
-| `docs/USAGE.md` | Runbook: app, demo shell, memory scanner, handlers, packaging, troubleshooting |
-| `src/` | Vue 3 + Vite + TypeScript frontend (Bridge demo / Memory scanner tabs) |
+| `docs/SPEC.md` | Product/architecture/milestone contract (M0–M2 implemented, M3+ planned) |
+| `docs/USAGE.md` | Runbook: app, scanner, watchlist, snapshots, pointers, handlers, packaging, troubleshooting |
+| `src/` | Vue 3 + Vite + TypeScript frontend (Bridge demo / Memory scanner / Watchlist tabs) |
 | `src-tauri/` | Tauri 2 Rust shell; exposes `dotnet_invoke` and forwards C# events to the webview |
-| `src-dotnet/GameBench.Backend/` | C# backend loaded by the Tauri host; app + scanner handlers |
-| `src-dotnet/GameBench.Engine/` | Anvil-based engine library: `ProcessSession`, `ScanEngine`, scan models |
-| `tests/GameBench.Engine.Tests/` + `tests/GameBench.ScanFixture/` | Scanner core tests against a controlled child process |
-| `tests/GameBench.Backend.Tests/` | Bridge-handler tests (`scanner.*` JSON contract, error paths) |
+| `src-dotnet/GameBench.Backend/` | C# backend loaded by the Tauri host; app/scanner/watch/table/snapshot handlers |
+| `src-dotnet/GameBench.Engine/` | Anvil-based engine: `ProcessSession`, `ScanEngine`, `ValueCodec`, `SnapshotStore`, `PointerScanner` |
+| `tests/GameBench.Engine.Tests/` + `tests/GameBench.ScanFixture/` | Engine tests against a controlled child process (values, strings, pointer chain) |
+| `tests/GameBench.Backend.Tests/` | Bridge-handler tests (`scanner.*`, `watch.*`, `tables.*`, snapshots, pointers) |
 
 The reusable bridge lives in its own sibling repo: [`../tauri-csharp-bridge/`](../tauri-csharp-bridge/README.md)
 (Rust host crate `rust/`, C# runtime `dotnet/TauriCSharpBridge/`, sample backend, tests, smoke script).
@@ -39,13 +40,13 @@ curl -fsSL https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/
 wget -qO- https://raw.githubusercontent.com/patrikpop10/gamebench/main/scripts/install.sh | bash
 ```
 
-The installer resolves the latest `v*` release (or `--version v0.1.3`), downloads the tarball with curl/wget,
+The installer resolves the latest `v*` release (or `--version v0.2.0`), downloads the tarball with curl/wget,
 verifies its SHA-256 against `checksums.txt`, installs the binary + backend into
 `${XDG_DATA_HOME:-~/.local/share}/gamebench/`, links `~/.local/bin/gamebench`, adds that folder to PATH
 (opt out with `--no-path`) and smoke-checks `gamebench --version`.
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --version v0.1.3 --no-path
+curl -fsSL .../install.sh | bash -s -- --version v0.2.0 --no-path
 # other options:
 #   --dir DIR        install dir for gamebench + dotnet/ (default ~/.local/share/gamebench)
 #   --bin-dir DIR    symlink location (default ~/.local/bin)
@@ -141,22 +142,35 @@ The scanner engine lives in `src-dotnet/GameBench.Engine/` and is built on **Anv
 | `scanner.page` | page through stored session hits (`sessionId`, `offset`, `limit`) |
 | `scanner.cancel` | cancel a running operation (`operationId`) |
 | `scanner.release` | drop a scan session (`sessionId`) |
+| `scanner.pointerScan` | exact aligned pointer chains to `targetAddress` (`maxDepth`, `maxResults`, `operationId?`) |
+| `scanner.snapshot.save` | save current numeric scan hits + live values to a checksummed `.gbs` file (`sessionId`, `label?`) |
+| `scanner.snapshot.list` / `diff` / `delete` | list snapshots, diff two (`a`,`b`), delete one (`id`) |
+| `watch.list` / `add` / `setValue` / `freeze` / `undo` / `remove` / `clear` | live watchlist with undo journal + freeze loop |
+| `tables.list` / `save` / `load` / `delete` | local saved watchlist tables |
 
 Progress is emitted as the Tauri event `scanner.progress`
-(`{ kind, operationId, sessionId, workDone, workTotal, hitCount }`). Value types: `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`,
+(`{ kind, operationId, sessionId, workDone, workTotal, hitCount }`; `kind` = `scan`/`refine`/`pointer`). Value types: `U8/I8/U16/I16/U32/I32/U64/I64/F32/F64`,
 `Utf8String`, `Utf16String`, `BytePattern` (hex tokens with `?`/`??`/`*` wildcards). Refine compares: `Exact`,
 `Changed`, `Unchanged`, `Increased`, `Decreased` (non-`Exact` requires a numeric scan).
+
+**M2 behavior:** watchlist editing/freezing works on numeric types; edits record an undo journal (latest edit
+reverts via `watch.undo`, and undoing also clears freeze on that item); freeze writes the frozen value every ~50 ms
+and reports per-item errors. Tables are JSON under `${GAMEBENCH_DATA_DIR:-~/.local/share/gamebench/data}/tables/`;
+snapshots are binary `GBS1` files with CRC32 validation under `.../snapshots/` (atomic temp-file replace on save).
+Snapshots/diff require a numeric scan session and read the live value of each hit at save time. Pointer scan checks
+8-byte aligned words in writable readable regions (depth 1–8, maxResults ≤ 500, cancellable; progress kind `pointer`).
 
 ## Tests / checks
 
 ```bash
 dotnet build GameBench.slnx
-dotnet test GameBench.slnx             # 10 engine tests + 3 backend handler tests
+dotnet test GameBench.slnx             # 14 engine tests + 7 backend handler tests = 21
 npm run build                          # vue-tsc + vite build
 cargo check --manifest-path src-tauri/Cargo.toml
 bash ../tauri-csharp-bridge/scripts/smoke.sh
 ```
 
-The scanner tests spawn `GameBench.ScanFixture` (a child process with known values/strings/patterns in a
-64 KiB native block, e.g. `u32 0x13579BDF` at `base+0x100`, UTF-8 marker at `base+0x200`, `DE AD ?? EF` at
-`base+0x300`) and scan it through real `process_vm_readv`.
+The scanner/watch tests spawn `GameBench.ScanFixture` (a child process with known values/strings/patterns/pointer
+chain in a 64 KiB native block: u32 `0x13579BDF` at `base+0x100`, UTF-8 marker +0x200, UTF-16 +0x280,
+`DE AD ?? EF` +0x300, f32/f64 +0x400/+0x408, pointer chain `base+0x610 → base+0x600 → base+0x100`) and exercise
+real `process_vm_readv/writev`.

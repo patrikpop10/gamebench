@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   call,
   onEvent,
+  type PointerScanResponse,
   type ScannerCompare,
   type ScannerHit,
   type ScannerPageResponse,
@@ -11,6 +12,10 @@ import {
   type ScannerProgressEvent,
   type ScannerScanResponse,
   type ScannerValueType,
+  type SnapshotDiffResponse,
+  type SnapshotInfo,
+  type SnapshotListResponse,
+  type SnapshotSaveResponse,
 } from "../lib/bridge";
 
 const VALUE_TYPES: ScannerValueType[] = [
@@ -61,6 +66,28 @@ const elapsedMs = ref<number | null>(null);
 const pageBusy = ref(false);
 const compare = ref<ScannerCompare>("Changed");
 const exactValue = ref("");
+const scanPid = ref<number | null>(null);
+const scanValueType = ref<ScannerValueType>("U32");
+const watchNotice = ref("");
+const watchError = ref("");
+
+const pointerTarget = ref("");
+const pointerDepth = ref(2);
+const pointerMaxResults = ref(50);
+const pointerBusy = ref(false);
+const pointerError = ref("");
+const pointerResult = ref<PointerScanResponse | null>(null);
+
+const snapshots = ref<SnapshotInfo[]>([]);
+const snapshotLabel = ref("");
+const snapshotBusy = ref(false);
+const snapshotError = ref("");
+const snapshotNotice = ref("");
+const snapshotA = ref("");
+const snapshotB = ref("");
+const diffResult = ref<SnapshotDiffResponse | null>(null);
+const diffBusy = ref(false);
+const diffError = ref("");
 
 let unlistenProgress: (() => void) | null = null;
 let refreshTimer: number | null = null;
@@ -82,7 +109,32 @@ const filteredProcesses = computed(() => {
 });
 
 const busy = computed(
-  () => scanBusy.value || refineBusy.value || attachBusy.value || pageBusy.value,
+  () =>
+    scanBusy.value ||
+    refineBusy.value ||
+    attachBusy.value ||
+    pageBusy.value ||
+    pointerBusy.value ||
+    snapshotBusy.value ||
+    diffBusy.value,
+);
+
+const canSaveSnapshot = computed(
+  () =>
+    sessionId.value !== null &&
+    !busy.value &&
+    [
+      "U8",
+      "I8",
+      "U16",
+      "I16",
+      "U32",
+      "I32",
+      "U64",
+      "I64",
+      "F32",
+      "F64",
+    ].includes(scanValueType.value),
 );
 
 const progressPercent = computed(() => {
@@ -258,12 +310,174 @@ function applyResponse(response: ScannerScanResponse): void {
     );
   }
   sessionId.value = response.sessionId;
+  scanPid.value = response.pid;
+  scanValueType.value = response.valueType;
   hits.value = response.hits;
   hitCount.value = response.hitCount;
   truncated.value = response.truncated;
   elapsedMs.value = response.elapsedMs;
   if (compare.value === "Exact" && !exactValue.value) {
     exactValue.value = response.value;
+  }
+}
+
+async function addWatch(hit: ScannerHit): Promise<void> {
+  if (scanPid.value === null) return;
+  watchError.value = "";
+  watchNotice.value = "";
+  try {
+    await call("watch.add", {
+      pid: scanPid.value,
+      address: hit.address,
+      valueType: scanValueType.value,
+      notes: "",
+    });
+    watchNotice.value = `Added ${hit.address} to the Watchlist tab.`;
+  } catch (error) {
+    watchError.value = errorMessage(error);
+  }
+}
+
+function pointerFromHit(hit: ScannerHit): void {
+  pointerTarget.value = hit.address;
+  void runPointerScan();
+}
+
+async function runPointerScan(): Promise<void> {
+  if (scanPid.value === null) {
+    pointerError.value = "Scan a process first, then pick a target address.";
+    return;
+  }
+  if (!pointerTarget.value.trim()) {
+    pointerError.value = "Enter a target address.";
+    return;
+  }
+  pointerBusy.value = true;
+  pointerError.value = "";
+  progress.value = null;
+  pointerResult.value = null;
+  const opId = newOperationId();
+  operationId.value = opId;
+
+  try {
+    pointerResult.value = await call<PointerScanResponse>(
+      "scanner.pointerScan",
+      {
+        pid: scanPid.value,
+        targetAddress: pointerTarget.value.trim(),
+        maxDepth: Math.max(1, Math.min(8, Math.round(pointerDepth.value))),
+        maxResults: Math.max(
+          1,
+          Math.min(500, Math.round(pointerMaxResults.value)),
+        ),
+        operationId: opId,
+      },
+    );
+  } catch (error) {
+    pointerError.value = errorMessage(error);
+  } finally {
+    if (operationId.value === opId) operationId.value = null;
+    pointerBusy.value = false;
+  }
+}
+
+function formatSnapshotTime(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? iso
+    : date.toLocaleString([], {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+}
+
+function snapshotLabelText(snapshot: SnapshotInfo): string {
+  return `${snapshot.label} · ${snapshot.valueType} · ${snapshot.entryCount} entries · ${formatSnapshotTime(snapshot.savedAtUtc)}`;
+}
+
+async function loadSnapshots(): Promise<void> {
+  try {
+    const response = await call<SnapshotListResponse>(
+      "scanner.snapshot.list",
+    );
+    snapshots.value = response.snapshots;
+    if (snapshotA.value && !snapshots.value.some((s) => s.id === snapshotA.value)) {
+      snapshotA.value = "";
+    }
+    if (snapshotB.value && !snapshots.value.some((s) => s.id === snapshotB.value)) {
+      snapshotB.value = "";
+    }
+  } catch (error) {
+    snapshotError.value = errorMessage(error);
+  }
+}
+
+async function saveSnapshot(): Promise<void> {
+  if (!sessionId.value) return;
+  snapshotBusy.value = true;
+  snapshotError.value = "";
+  snapshotNotice.value = "";
+  try {
+    const response = await call<SnapshotSaveResponse>(
+      "scanner.snapshot.save",
+      {
+        sessionId: sessionId.value,
+        label: snapshotLabel.value.trim() || undefined,
+      },
+    );
+    snapshotNotice.value = `Saved '${response.snapshot.label}' (${response.snapshot.entryCount} entries).`;
+    snapshotLabel.value = "";
+    await loadSnapshots();
+    if (!snapshotA.value) snapshotA.value = response.snapshot.id;
+  } catch (error) {
+    snapshotError.value = errorMessage(error);
+  } finally {
+    snapshotBusy.value = false;
+  }
+}
+
+async function deleteSnapshot(id: string): Promise<void> {
+  snapshotBusy.value = true;
+  snapshotError.value = "";
+  snapshotNotice.value = "";
+  try {
+    await call("scanner.snapshot.delete", { id });
+    await loadSnapshots();
+    if (snapshotA.value === id) snapshotA.value = "";
+    if (snapshotB.value === id) snapshotB.value = "";
+    if (diffResult.value?.a.id === id || diffResult.value?.b.id === id) {
+      diffResult.value = null;
+    }
+  } catch (error) {
+    snapshotError.value = errorMessage(error);
+  } finally {
+    snapshotBusy.value = false;
+  }
+}
+
+async function diffSnapshots(): Promise<void> {
+  if (!snapshotA.value || !snapshotB.value) {
+    diffError.value = "Pick two snapshots to compare.";
+    return;
+  }
+  if (snapshotA.value === snapshotB.value) {
+    diffError.value = "Pick two different snapshots.";
+    return;
+  }
+  diffBusy.value = true;
+  diffError.value = "";
+  try {
+    diffResult.value = await call<SnapshotDiffResponse>(
+      "scanner.snapshot.diff",
+      { a: snapshotA.value, b: snapshotB.value },
+    );
+  } catch (error) {
+    diffError.value = errorMessage(error);
+  } finally {
+    diffBusy.value = false;
   }
 }
 
@@ -310,7 +524,7 @@ onMounted(async () => {
     // Progress events are best-effort; scanning still reports completion.
   }
 
-  await loadProcesses();
+  await Promise.all([loadProcesses(), loadSnapshots()]);
   refreshTimer = window.setInterval(() => {
     if (!busy.value && document.visibilityState === "visible") {
       void loadProcesses(true);
@@ -543,6 +757,7 @@ onBeforeUnmount(() => {
                 <th>#</th>
                 <th>Address</th>
                 <th>Value</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -550,6 +765,22 @@ onBeforeUnmount(() => {
                 <td class="muted">{{ index + 1 }}</td>
                 <td class="mono">{{ hit.address }}</td>
                 <td class="mono">{{ hit.value }}</td>
+                <td class="row-actions">
+                  <button
+                    class="small ghost"
+                    :disabled="busy || scanPid === null"
+                    @click="addWatch(hit)"
+                  >
+                    Watch
+                  </button>
+                  <button
+                    class="small ghost"
+                    :disabled="busy || scanPid === null"
+                    @click="pointerFromHit(hit)"
+                  >
+                    Pointers
+                  </button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -558,10 +789,236 @@ onBeforeUnmount(() => {
           No results yet. Attach to a process and run a scan.
         </p>
 
+        <p v-if="watchNotice" class="ok notice">{{ watchNotice }}</p>
+        <p v-if="watchError" class="error">{{ watchError }}</p>
+
         <div v-if="sessionId && hits.length < hitCount" class="actions">
           <button class="ghost" :disabled="pageBusy" @click="loadMore">
             {{ pageBusy ? "Loading…" : `Load more (${hitCount - hits.length} left)` }}
           </button>
+        </div>
+      </article>
+
+      <article class="card wide-card">
+        <div class="card-head">
+          <h3>Pointer scan</h3>
+        </div>
+        <p class="muted">
+          Find pointer chains in writable memory that lead to a target address
+          (8-byte aligned exact pointers, up to depth 8). Click
+          <code>Pointers</code> on a result row to fill the target.
+        </p>
+
+        <div class="scan-inputs">
+          <div class="grow">
+            <label class="field" for="pointer-target">Target address</label>
+            <input
+              id="pointer-target"
+              v-model="pointerTarget"
+              type="text"
+              placeholder="0x7f..."
+              :disabled="busy"
+              spellcheck="false"
+            />
+          </div>
+          <div class="small-input">
+            <label class="field" for="pointer-depth">Max depth</label>
+            <input
+              id="pointer-depth"
+              v-model.number="pointerDepth"
+              type="number"
+              min="1"
+              max="8"
+              :disabled="busy"
+            />
+          </div>
+          <div class="small-input">
+            <label class="field" for="pointer-max">Max chains</label>
+            <input
+              id="pointer-max"
+              v-model.number="pointerMaxResults"
+              type="number"
+              min="1"
+              max="500"
+              :disabled="busy"
+            />
+          </div>
+          <div class="refine-action">
+            <button
+              class="primary"
+              :disabled="busy || !pointerTarget.trim() || scanPid === null"
+              @click="runPointerScan"
+            >
+              {{ pointerBusy ? "Searching…" : "Find pointers" }}
+            </button>
+          </div>
+          <button
+            v-if="pointerBusy && operationId"
+            class="ghost danger"
+            @click="cancelOperation"
+          >
+            Cancel
+          </button>
+        </div>
+
+        <p v-if="pointerError" class="error">{{ pointerError }}</p>
+        <div v-if="pointerResult" class="pointer-result">
+          <p class="muted">
+            {{ pointerResult.chainCount }} chain{{ pointerResult.chainCount === 1 ? "" : "s" }} ·
+            {{ pointerResult.elapsedMs }} ms ·
+            {{ formatBytes(pointerResult.scannedBytes) }} scanned
+          </p>
+          <ol v-if="pointerResult.chains.length" class="chain-list">
+            <li v-for="(chain, index) in pointerResult.chains" :key="index">
+              <div class="mono">
+                {{ chain.addresses.join(" → ") }} → {{ chain.target }}
+              </div>
+              <div class="muted chain-meta">
+                depth {{ chain.depth }}<template v-if="chain.baseRegion"> · {{ chain.baseRegion }}</template>
+              </div>
+            </li>
+          </ol>
+          <p v-else class="muted">
+            No pointer chains found. Try a higher depth or another target.
+          </p>
+        </div>
+      </article>
+
+      <article class="card wide-card">
+        <div class="card-head">
+          <h3>Snapshots &amp; diff</h3>
+          <button class="ghost" :disabled="busy || snapshotBusy" @click="loadSnapshots">
+            Refresh snapshots
+          </button>
+        </div>
+        <p class="muted">
+          Save the current numeric scan's addresses and live values to a local
+          checksummed <code>.gbs</code> file, then diff two snapshots to see
+          which addresses changed (for example before/after an action in the
+          game).
+        </p>
+
+        <div class="scan-inputs">
+          <div class="grow">
+            <label class="field" for="snapshot-label">Snapshot label</label>
+            <input
+              id="snapshot-label"
+              v-model="snapshotLabel"
+              type="text"
+              placeholder="e.g. before spending gold"
+              :disabled="busy || !canSaveSnapshot"
+              spellcheck="false"
+              @keyup.enter="saveSnapshot"
+            />
+          </div>
+          <div class="refine-action">
+            <button
+              class="primary"
+              :disabled="!canSaveSnapshot"
+              @click="saveSnapshot"
+            >
+              {{ snapshotBusy ? "Saving…" : "Save snapshot" }}
+            </button>
+          </div>
+        </div>
+        <p v-if="!canSaveSnapshot && sessionId" class="muted">
+          Snapshot/diff currently requires a numeric scan session.
+        </p>
+        <p v-if="snapshotNotice" class="ok notice">{{ snapshotNotice }}</p>
+        <p v-if="snapshotError" class="error">{{ snapshotError }}</p>
+
+        <template v-if="snapshots.length">
+          <div class="snapshot-controls">
+            <div>
+              <label class="field" for="snapshot-a">Before (A)</label>
+              <select id="snapshot-a" v-model="snapshotA" :disabled="busy">
+                <option value="">Select snapshot…</option>
+                <option v-for="snap in snapshots" :key="snap.id" :value="snap.id">
+                  {{ snapshotLabelText(snap) }}
+                </option>
+              </select>
+            </div>
+            <div>
+              <label class="field" for="snapshot-b">After (B)</label>
+              <select id="snapshot-b" v-model="snapshotB" :disabled="busy">
+                <option value="">Select snapshot…</option>
+                <option v-for="snap in snapshots" :key="snap.id" :value="snap.id">
+                  {{ snapshotLabelText(snap) }}
+                </option>
+              </select>
+            </div>
+            <div class="refine-action">
+              <button
+                class="primary"
+                :disabled="busy || !snapshotA || !snapshotB || snapshotA === snapshotB"
+                @click="diffSnapshots"
+              >
+                {{ diffBusy ? "Diffing…" : "Diff A → B" }}
+              </button>
+            </div>
+          </div>
+
+          <ul class="snapshot-list">
+            <li v-for="snap in snapshots" :key="snap.id">
+              <span class="mono snapshot-id">{{ snap.id }}</span>
+              <span class="muted">{{ snapshotLabelText(snap) }}</span>
+              <button
+                class="small ghost danger"
+                :disabled="busy"
+                @click="deleteSnapshot(snap.id)"
+              >
+                Delete
+              </button>
+            </li>
+          </ul>
+        </template>
+        <p v-else class="muted">No snapshots saved yet.</p>
+
+        <p v-if="diffError" class="error">{{ diffError }}</p>
+        <div v-if="diffResult" class="diff-result">
+          <p class="muted">
+            <strong>{{ diffResult.changedCount }}</strong> changed ·
+            <strong>{{ diffResult.addedCount }}</strong> added ·
+            <strong>{{ diffResult.removedCount }}</strong> removed
+            ({{ diffResult.valueType }})
+          </p>
+
+          <div v-if="diffResult.changed.length" class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Changed address</th><th>Old</th><th>New</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="change in diffResult.changed" :key="change.address">
+                  <td class="mono">{{ change.address }}</td>
+                  <td class="mono">{{ change.oldValue }}</td>
+                  <td class="mono">{{ change.newValue }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="diffResult.added.length" class="table-wrap">
+            <table>
+              <thead><tr><th>Added address</th><th>Value</th></tr></thead>
+              <tbody>
+                <tr v-for="entry in diffResult.added" :key="entry.address">
+                  <td class="mono">{{ entry.address }}</td>
+                  <td class="mono">{{ entry.value }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="diffResult.removed.length" class="table-wrap">
+            <table>
+              <thead><tr><th>Removed address</th><th>Value</th></tr></thead>
+              <tbody>
+                <tr v-for="entry in diffResult.removed" :key="entry.address">
+                  <td class="mono">{{ entry.address }}</td>
+                  <td class="mono">{{ entry.value }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </article>
     </div>
@@ -606,6 +1063,111 @@ onBeforeUnmount(() => {
 
 .results-card {
   grid-column: 1 / -1;
+}
+
+.wide-card {
+  grid-column: 1 / -1;
+}
+
+button.small {
+  padding: 5px 9px;
+  font-size: 0.78rem;
+  border-radius: 7px;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.notice {
+  margin: 10px 0 0;
+  font-size: 0.86rem;
+}
+
+.small-input {
+  flex: 0 1 100px;
+  min-width: 90px;
+}
+
+.pointer-result,
+.diff-result {
+  margin-top: 14px;
+}
+
+.chain-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 8px;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.chain-list li {
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.chain-meta {
+  font-size: 0.76rem;
+  margin-top: 2px;
+}
+
+.snapshot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  margin-top: 16px;
+}
+
+.snapshot-controls > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.snapshot-controls .refine-action {
+  flex: 0 0 auto;
+}
+
+.snapshot-controls select {
+  min-height: 0;
+}
+
+.snapshot-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.snapshot-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 8px;
+  font-size: 0.8rem;
+}
+
+.snapshot-list li .muted {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.snapshot-id {
+  flex: 0 0 auto;
+}
+
+.diff-result .table-wrap {
+  margin-top: 10px;
+  max-height: 260px;
 }
 
 .card {
@@ -920,6 +1482,10 @@ tbody tr:last-child td {
 
   .table-wrap {
     border-color: rgba(122, 140, 175, 0.3);
+  }
+
+  .snapshot-list li {
+    border-color: rgba(122, 140, 175, 0.28);
   }
 
   th,

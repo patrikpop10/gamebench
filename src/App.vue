@@ -8,8 +8,9 @@ import {
   type TickEvent,
 } from "./lib/bridge";
 import ScannerView from "./components/ScannerView.vue";
+import WatchlistView from "./components/WatchlistView.vue";
 
-const activeView = ref<"bridge" | "scanner">("bridge");
+const activeView = ref<"bridge" | "scanner" | "watchlist">("bridge");
 
 const info = ref<AppInfo | null>(null);
 const infoError = ref("");
@@ -139,6 +140,13 @@ onBeforeUnmount(() => {
       >
         Memory scanner
       </button>
+      <button
+        class="tab"
+        :class="{ active: activeView === 'watchlist' }"
+        @click="activeView = 'watchlist'"
+      >
+        Watchlist
+      </button>
     </nav>
 
     <template v-if="activeView === 'bridge'">
@@ -265,7 +273,8 @@ onBeforeUnmount(() => {
     </footer>
     </template>
 
-    <ScannerView v-else />
+    <ScannerView v-else-if="activeView === 'scanner'" />
+    <WatchlistView v-else />
   </main>
 </template>
 

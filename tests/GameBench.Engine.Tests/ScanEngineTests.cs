@@ -20,6 +20,8 @@ public class ScanEngineTests
     private const long FloatOffset = 0x400;
     private const long DoubleOffset = 0x408;
     private const long U64Offset = 0x108;
+    private const long PointerOneOffset = 0x600;
+    private const long PointerTwoOffset = 0x610;
 
     [Fact]
     public void ListProcesses_And_Open_FindFixture()
@@ -286,6 +288,113 @@ public class ScanEngineTests
         GC.Collect();
 
         Assert.Equal(before, NativeBlock.LiveBlocks);
+    }
+
+    [Fact]
+    public void ValueCodec_RoundTripsNumericTypes()
+    {
+        Assert.Equal(0xABUL, ValueCodec.ParseNumeric(ScanValueType.U8, "171"));
+        Assert.Equal("171", ValueCodec.FormatNumeric(ScanValueType.U8, 0xAB));
+        Assert.Equal(unchecked((ulong)(byte)unchecked((sbyte)-5)), ValueCodec.ParseNumeric(ScanValueType.I8, "-5"));
+        Assert.Equal("-5", ValueCodec.FormatNumeric(ScanValueType.I8, ValueCodec.ParseNumeric(ScanValueType.I8, "-5")));
+        Assert.Equal(1234567UL, ValueCodec.ParseNumeric(ScanValueType.U32, "1234567"));
+        Assert.Equal("-1234567", ValueCodec.FormatNumeric(ScanValueType.I32, ValueCodec.ParseNumeric(ScanValueType.I32, "-1234567")));
+        Assert.Equal("123.5", ValueCodec.FormatNumeric(ScanValueType.F32, ValueCodec.ParseNumeric(ScanValueType.F32, "123.5")));
+        Assert.Equal("456.75", ValueCodec.FormatNumeric(ScanValueType.F64, ValueCodec.ParseNumeric(ScanValueType.F64, "456.75")));
+        Assert.Equal(0x1122334455667788UL, ValueCodec.ParseNumeric(ScanValueType.U64, "1234605616436508552"));
+        Assert.Equal("-1", ValueCodec.FormatNumeric(ScanValueType.I64, ValueCodec.ParseNumeric(ScanValueType.I64, "-1")));
+
+        ulong raw = ValueCodec.ParseNumeric(ScanValueType.U32, "305419896");
+        byte[] bytes = ValueCodec.NumericToBytes(ScanValueType.U32, raw);
+        Assert.Equal(new byte[] { 0x78, 0x56, 0x34, 0x12 }, bytes);
+        Assert.Equal(raw, ValueCodec.ReadRaw(bytes, 4));
+
+        Assert.Throws<ArgumentException>(() => ValueCodec.ParseNumeric(ScanValueType.U8, "256"));
+        Assert.Throws<ArgumentException>(() => ValueCodec.ParseNumeric(ScanValueType.U32, "nope"));
+        Assert.Throws<ArgumentException>(() => ValueCodec.ParseNumeric(ScanValueType.Utf8String, "1"));
+    }
+
+    [Fact]
+    public void PointerScanner_FindsChainToTarget()
+    {
+        using var fixture = new FixtureProcess();
+        ProcessSession session = ProcessSession.Open(fixture.Pid);
+        var scanner = new PointerScanner(chunkSize: 512 * 1024);
+        long target = fixture.BaseAddress + U32Offset;
+
+        PointerScanResult result = scanner.Scan(session, target, maxDepth: 2, maxResults: 100);
+
+        Assert.Equal(target, result.TargetAddress);
+        Assert.True(result.BytesScanned > 0);
+        Assert.Contains(
+            result.Chains,
+            chain =>
+                chain.Depth == 1 &&
+                chain.Addresses.Count == 1 &&
+                chain.Addresses[0] == fixture.BaseAddress + PointerOneOffset);
+        Assert.Contains(
+            result.Chains,
+            chain =>
+                chain.Depth == 2 &&
+                chain.Addresses.Count == 2 &&
+                chain.Addresses[0] == fixture.BaseAddress + PointerTwoOffset &&
+                chain.Addresses[1] == fixture.BaseAddress + PointerOneOffset);
+    }
+
+    [Fact]
+    public void SnapshotStore_SaveLoadDiffAndCorruption()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "gamebench-snap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var older = new ScanSnapshot
+            {
+                Label = "before",
+                Pid = 1234,
+                ValueType = ScanValueType.U32,
+                SavedAt = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000),
+                Entries = [new SnapshotEntry(0x1000, 1), new SnapshotEntry(0x3000, 3)],
+            };
+            var newer = new ScanSnapshot
+            {
+                Label = "after",
+                Pid = 1234,
+                ValueType = ScanValueType.U32,
+                SavedAt = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_010_000),
+                Entries = [new SnapshotEntry(0x1000, 2), new SnapshotEntry(0x2000, 4)],
+            };
+
+            string pathOlder = Path.Combine(dir, "older.gbs");
+            string pathNewer = Path.Combine(dir, "newer.gbs");
+            SnapshotStore.Save(pathOlder, older);
+            SnapshotStore.Save(pathNewer, newer);
+
+            ScanSnapshot loaded = SnapshotStore.Load(pathOlder);
+            Assert.Equal("before", loaded.Label);
+            Assert.Equal(1234, loaded.Pid);
+            Assert.Equal(ScanValueType.U32, loaded.ValueType);
+            Assert.Equal(older.SavedAt.ToUnixTimeMilliseconds(), loaded.SavedAt.ToUnixTimeMilliseconds());
+            Assert.Equal(older.Entries, loaded.Entries);
+
+            SnapshotDiff diff = SnapshotStore.Diff(loaded, SnapshotStore.Load(pathNewer));
+            Assert.Single(diff.Changed);
+            Assert.Equal(new SnapshotChange(0x1000, 1, 2), diff.Changed[0]);
+            Assert.Single(diff.Added);
+            Assert.Equal(new SnapshotEntry(0x2000, 4), diff.Added[0]);
+            Assert.Single(diff.Removed);
+            Assert.Equal(new SnapshotEntry(0x3000, 3), diff.Removed[0]);
+
+            // Corrupt one payload byte -> CRC check must fail.
+            byte[] bytes = File.ReadAllBytes(pathOlder);
+            bytes[10] ^= 0xFF;
+            File.WriteAllBytes(pathOlder, bytes);
+            Assert.Throws<InvalidDataException>(() => SnapshotStore.Load(pathOlder));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     [Fact]

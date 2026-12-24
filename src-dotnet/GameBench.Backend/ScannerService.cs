@@ -11,6 +11,7 @@ internal sealed class ScannerService
     private const int PreviewLimit = 500;
 
     private readonly ScanEngine _engine = new();
+    private readonly PointerScanner _pointerScanner = new();
     private readonly object _gate = new();
     private readonly Dictionary<string, ScanSessionState> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> _operations = new(StringComparer.Ordinal);
@@ -206,6 +207,288 @@ internal sealed class ScannerService
         }
     }
 
+    public JsonObject PointerScan(int pid, string targetAddressText, int maxDepth, int maxResults, string? operationId)
+    {
+        long targetAddress = ParseAddress(targetAddressText);
+        string opId = CreateOperation(operationId, out CancellationTokenSource cts);
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            ProcessSession session = ProcessSession.Open(pid);
+            PointerScanResult result = _pointerScanner.Scan(
+                session,
+                targetAddress,
+                maxDepth,
+                maxResults,
+                progress => EmitProgress("pointer", opId, "", progress),
+                cts.Token);
+
+            stopwatch.Stop();
+            var chains = new JsonArray();
+            foreach (PointerChain chain in result.Chains)
+            {
+                var addresses = new JsonArray();
+                foreach (long address in chain.Addresses)
+                    addresses.Add($"0x{address:X}");
+
+                long baseAddress = chain.Addresses.Count > 0 ? chain.Addresses[0] : targetAddress;
+                MemoryRegion? baseRegion = session.Regions.FirstOrDefault(
+                    region => region.Start <= baseAddress && baseAddress < region.End);
+
+                chains.Add(new JsonObject
+                {
+                    ["depth"] = chain.Depth,
+                    ["addresses"] = addresses,
+                    ["target"] = $"0x{result.TargetAddress:X}",
+                    ["baseRegion"] = baseRegion?.Path ?? "",
+                });
+            }
+
+            return new JsonObject
+            {
+                ["operationId"] = opId,
+                ["pid"] = pid,
+                ["targetAddress"] = $"0x{targetAddress:X}",
+                ["maxDepth"] = maxDepth,
+                ["chainCount"] = result.Chains.Count,
+                ["scannedBytes"] = result.BytesScanned,
+                ["elapsedMs"] = Math.Round(stopwatch.Elapsed.TotalMilliseconds, 2),
+                ["chains"] = chains,
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            throw new BridgeException("Pointer scan canceled.");
+        }
+        finally
+        {
+            EndOperation(opId, cts);
+        }
+    }
+
+    public JsonObject SaveSnapshot(string sessionId, string? label)
+    {
+        ScanSessionState state = GetSession(sessionId);
+        if (!ValueCodec.IsNumericType(state.ValueType))
+            throw new BridgeException("Snapshots/diff currently support numeric scan sessions only.");
+
+        lock (state.SyncRoot)
+        {
+            ProcessSession session = ProcessSession.Open(state.Pid);
+            int width = ValueCodec.NumericWidth(state.ValueType);
+            byte[] scratch = new byte[width];
+            var entries = new List<SnapshotEntry>(state.Hits.Count);
+            int unreadable = 0;
+            int firstReadError = 0;
+
+            foreach (ScanHit hit in state.Hits)
+            {
+                if (session.TryReadMemory(hit.Address, scratch, out int bytesRead, out int errno) &&
+                    bytesRead >= width)
+                {
+                    entries.Add(new SnapshotEntry(hit.Address, ValueCodec.ReadRaw(scratch, width)));
+                }
+                else
+                {
+                    unreadable++;
+                    if (errno != 0 && firstReadError == 0)
+                        firstReadError = errno;
+                }
+            }
+
+            if (entries.Count == 0 && state.Hits.Count > 0 && firstReadError is 1 or 13 or 3)
+                throw new BridgeException(ProcessSession.DescribeMemoryAccessError(state.Pid, firstReadError));
+
+            string cleanLabel = string.IsNullOrWhiteSpace(label)
+                ? $"snapshot {DateTime.Now:HH:mm:ss}"
+                : label.Trim();
+            if (cleanLabel.Length > 80)
+                cleanLabel = cleanLabel[..80];
+
+            string id = $"snap-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..4]}";
+            string path = Path.Combine(StoragePaths.SnapshotsDirectory, id + ".gbs");
+            DateTimeOffset savedAt = DateTimeOffset.UtcNow;
+            SnapshotStore.Save(path, new ScanSnapshot
+            {
+                Label = cleanLabel,
+                Pid = state.Pid,
+                ValueType = state.ValueType,
+                SavedAt = savedAt,
+                Entries = entries,
+            });
+
+            JsonObject snapshot = SnapshotInfoJson(id, cleanLabel, state.Pid, state.ValueType, savedAt, entries.Count);
+            snapshot["unreadableCount"] = unreadable;
+            return new JsonObject
+            {
+                ["saved"] = true,
+                ["snapshot"] = snapshot,
+            };
+        }
+    }
+
+    public JsonObject ListSnapshots()
+    {
+        var snapshots = new List<(DateTimeOffset SavedAt, JsonObject Json)>();
+        string directory = StoragePaths.SnapshotsDirectory;
+        if (Directory.Exists(directory))
+        {
+            foreach (string path in Directory.EnumerateFiles(directory, "*.gbs"))
+            {
+                try
+                {
+                    ScanSnapshot snapshot = SnapshotStore.Load(path);
+                    string id = Path.GetFileNameWithoutExtension(path);
+                    snapshots.Add((snapshot.SavedAt, SnapshotInfoJson(
+                        id, snapshot.Label, snapshot.Pid, snapshot.ValueType, snapshot.SavedAt, snapshot.Entries.Count)));
+                }
+                catch (Exception)
+                {
+                    // Skip corrupt/unreadable snapshot files in the listing.
+                }
+            }
+        }
+
+        snapshots.Sort(static (left, right) => right.SavedAt.CompareTo(left.SavedAt));
+        var array = new JsonArray();
+        foreach ((_, JsonObject json) in snapshots)
+            array.Add(json);
+        return new JsonObject { ["snapshots"] = array };
+    }
+
+    public JsonObject DiffSnapshots(string olderId, string newerId)
+    {
+        string idA = NormalizeSnapshotIdOrThrow(olderId);
+        string idB = NormalizeSnapshotIdOrThrow(newerId);
+        string pathA = Path.Combine(StoragePaths.SnapshotsDirectory, idA + ".gbs");
+        string pathB = Path.Combine(StoragePaths.SnapshotsDirectory, idB + ".gbs");
+        if (!File.Exists(pathA))
+            throw new BridgeException($"Unknown snapshot '{idA}'.");
+        if (!File.Exists(pathB))
+            throw new BridgeException($"Unknown snapshot '{idB}'.");
+
+        ScanSnapshot older;
+        ScanSnapshot newer;
+        try
+        {
+            older = SnapshotStore.Load(pathA);
+            newer = SnapshotStore.Load(pathB);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or FileNotFoundException)
+        {
+            throw new BridgeException($"Could not read snapshot: {ex.Message}");
+        }
+
+        SnapshotDiff diff;
+        try
+        {
+            diff = SnapshotStore.Diff(older, newer);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new BridgeException(ex.Message);
+        }
+
+        const int previewLimit = 500;
+        var changed = new JsonArray();
+        foreach (SnapshotChange change in diff.Changed.Take(previewLimit))
+        {
+            changed.Add(new JsonObject
+            {
+                ["address"] = $"0x{change.Address:X}",
+                ["oldValue"] = ValueCodec.FormatNumeric(older.ValueType, change.OldRaw),
+                ["newValue"] = ValueCodec.FormatNumeric(older.ValueType, change.NewRaw),
+            });
+        }
+
+        var added = new JsonArray();
+        foreach (SnapshotEntry entry in diff.Added.Take(previewLimit))
+        {
+            added.Add(new JsonObject
+            {
+                ["address"] = $"0x{entry.Address:X}",
+                ["value"] = ValueCodec.FormatNumeric(older.ValueType, entry.RawValue),
+            });
+        }
+
+        var removed = new JsonArray();
+        foreach (SnapshotEntry entry in diff.Removed.Take(previewLimit))
+        {
+            removed.Add(new JsonObject
+            {
+                ["address"] = $"0x{entry.Address:X}",
+                ["value"] = ValueCodec.FormatNumeric(older.ValueType, entry.RawValue),
+            });
+        }
+
+        return new JsonObject
+        {
+            ["a"] = SnapshotInfoJson(idA, older.Label, older.Pid, older.ValueType, older.SavedAt, older.Entries.Count),
+            ["b"] = SnapshotInfoJson(idB, newer.Label, newer.Pid, newer.ValueType, newer.SavedAt, newer.Entries.Count),
+            ["valueType"] = older.ValueType.ToString(),
+            ["changedCount"] = diff.Changed.Count,
+            ["addedCount"] = diff.Added.Count,
+            ["removedCount"] = diff.Removed.Count,
+            ["previewLimit"] = previewLimit,
+            ["changed"] = changed,
+            ["added"] = added,
+            ["removed"] = removed,
+        };
+    }
+
+    public JsonObject DeleteSnapshot(string id)
+    {
+        string cleanId = NormalizeSnapshotIdOrThrow(id);
+        string path = Path.Combine(StoragePaths.SnapshotsDirectory, cleanId + ".gbs");
+        bool deleted = File.Exists(path);
+        if (deleted)
+            File.Delete(path);
+        return new JsonObject { ["deleted"] = deleted };
+    }
+
+    private static JsonObject SnapshotInfoJson(
+        string id,
+        string label,
+        int pid,
+        ScanValueType valueType,
+        DateTimeOffset savedAt,
+        int entryCount) => new()
+    {
+        ["id"] = id,
+        ["label"] = label,
+        ["pid"] = pid,
+        ["valueType"] = valueType.ToString(),
+        ["savedAtUtc"] = savedAt.ToString("O"),
+        ["entryCount"] = entryCount,
+    };
+
+    private static string NormalizeSnapshotIdOrThrow(string id)
+    {
+        try
+        {
+            return StoragePaths.NormalizeSnapshotId(id);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new BridgeException(ex.Message);
+        }
+    }
+
+    private static long ParseAddress(string text)
+    {
+        string value = (text ?? "").Trim();
+        if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            value = value[2..];
+        if (value.Length == 0 ||
+            !long.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long address) ||
+            address <= 0)
+        {
+            throw new BridgeException($"Invalid hex address '{text}'.");
+        }
+        return address;
+    }
+
     private ScanSessionState GetSession(string sessionId)
     {
         ScanSessionState? state;
@@ -290,20 +573,8 @@ internal sealed class ScannerService
 
     private static string FormatHitValue(ScanSessionState state, ScanHit hit)
     {
-        ulong raw = hit.RawValue;
-        return state.ValueType switch
-        {
-            ScanValueType.U8 => ((byte)raw).ToString(CultureInfo.InvariantCulture),
-            ScanValueType.I8 => unchecked((sbyte)(byte)raw).ToString(CultureInfo.InvariantCulture),
-            ScanValueType.U16 => ((ushort)raw).ToString(CultureInfo.InvariantCulture),
-            ScanValueType.I16 => unchecked((short)(ushort)raw).ToString(CultureInfo.InvariantCulture),
-            ScanValueType.U32 => ((uint)raw).ToString(CultureInfo.InvariantCulture),
-            ScanValueType.I32 => unchecked((int)(uint)raw).ToString(CultureInfo.InvariantCulture),
-            ScanValueType.U64 => raw.ToString(CultureInfo.InvariantCulture),
-            ScanValueType.I64 => unchecked((long)raw).ToString(CultureInfo.InvariantCulture),
-            ScanValueType.F32 => BitConverter.UInt32BitsToSingle((uint)raw).ToString("R", CultureInfo.InvariantCulture),
-            ScanValueType.F64 => BitConverter.Int64BitsToDouble(unchecked((long)raw)).ToString("R", CultureInfo.InvariantCulture),
-            _ => state.ValueText,
-        };
+        if (ValueCodec.IsNumericType(state.ValueType))
+            return ValueCodec.FormatNumeric(state.ValueType, hit.RawValue);
+        return state.ValueText;
     }
 }

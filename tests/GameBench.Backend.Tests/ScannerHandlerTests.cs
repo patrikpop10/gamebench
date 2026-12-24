@@ -12,6 +12,8 @@ namespace GameBench.Backend.Tests;
 public class ScannerHandlerTests
 {
     private const long U32Offset = 0x100;
+    private const long PointerOneOffset = 0x600;
+    private const long PointerTwoOffset = 0x610;
     private const uint InitialU32 = 0x13579BDF;
 
     [Fact]
@@ -147,6 +149,253 @@ public class ScannerHandlerTests
 
         string sessionId = scan["sessionId"]!.GetValue<string>();
         OkData("scanner.release", new JsonObject { ["sessionId"] = sessionId });
+    }
+
+    [Fact]
+    public void Watch_AddSetUndoFreezeRemove_Workflow()
+    {
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        using var fixture = new FixtureProcess();
+        OkData("watch.clear");
+
+        long target = fixture.BaseAddress + U32Offset;
+        string targetHex = $"0x{target:X}";
+        string initialText = InitialU32.ToString(CultureInfo.InvariantCulture);
+
+        JsonObject added = OkData("watch.add", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["address"] = targetHex,
+            ["valueType"] = "U32",
+            ["notes"] = "health",
+        });
+        string watchId = added["watch"]!["id"]!.GetValue<string>();
+        Assert.Equal(initialText, added["watch"]!["value"]!.GetValue<string>());
+        Assert.Equal("health", added["watch"]!["notes"]!.GetValue<string>());
+
+        JsonObject edited = OkData("watch.setValue", new JsonObject
+        {
+            ["id"] = watchId,
+            ["value"] = "999",
+        });
+        Assert.Equal("999", edited["watch"]!["value"]!.GetValue<string>());
+        Assert.Equal(1, edited["undoCount"]!.GetValue<int>());
+        Assert.Equal(999u, ReadU32(fixture.Pid, target));
+
+        JsonObject undone = OkData("watch.undo", new JsonObject { ["id"] = watchId });
+        Assert.True(undone["undone"]!.GetValue<bool>());
+        Assert.Equal(initialText, undone["restoredValue"]!.GetValue<string>());
+        Assert.Equal(0, undone["undoCount"]!.GetValue<int>());
+        Assert.Equal(InitialU32, ReadU32(fixture.Pid, target));
+
+        OkData("watch.setValue", new JsonObject { ["id"] = watchId, ["value"] = "777" });
+        JsonObject frozen = OkData("watch.freeze", new JsonObject
+        {
+            ["id"] = watchId,
+            ["enabled"] = true,
+            ["value"] = "4242",
+        });
+        Assert.True(frozen["watch"]!["frozen"]!.GetValue<bool>());
+        Assert.Equal("4242", frozen["watch"]!["frozenValue"]!.GetValue<string>());
+        Assert.Equal(4242u, ReadU32(fixture.Pid, target));
+
+        // External write while frozen must be restored by the freeze timer.
+        ProcessSession.Open(fixture.Pid).WriteMemory(target, BitConverter.GetBytes(1u));
+        string? observed = null;
+        for (int i = 0; i < 30; i++)
+        {
+            Thread.Sleep(50);
+            JsonObject list = OkData("watch.list");
+            observed = list["watches"]!.AsArray()[0]!["value"]!.GetValue<string>();
+            if (observed == "4242")
+                break;
+        }
+        Assert.Equal("4242", observed);
+
+        JsonObject unfrozen = OkData("watch.freeze", new JsonObject { ["id"] = watchId, ["enabled"] = false });
+        Assert.False(unfrozen["watch"]!["frozen"]!.GetValue<bool>());
+
+        OkData("watch.setValue", new JsonObject { ["id"] = watchId, ["value"] = "5" });
+        Thread.Sleep(150);
+        JsonObject afterUnfreeze = OkData("watch.list");
+        Assert.Equal("5", afterUnfreeze["watches"]!.AsArray()[0]!["value"]!.GetValue<string>());
+
+        JsonObject removed = OkData("watch.remove", new JsonObject { ["id"] = watchId });
+        Assert.True(removed["removed"]!.GetValue<bool>());
+        Assert.Empty(removed["watches"]!.AsArray());
+    }
+
+    [Fact]
+    public void Tables_SaveLoadDelete_RoundTrip()
+    {
+        using var dataDir = new TempDataDir();
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        using var fixture = new FixtureProcess();
+        OkData("watch.clear");
+
+        long target = fixture.BaseAddress + U32Offset;
+        string targetHex = $"0x{target:X}";
+        JsonObject added = OkData("watch.add", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["address"] = targetHex,
+            ["valueType"] = "U32",
+        });
+        string watchId = added["watch"]!["id"]!.GetValue<string>();
+        OkData("watch.setValue", new JsonObject { ["id"] = watchId, ["value"] = "333" });
+
+        JsonObject saved = OkData("tables.save", new JsonObject { ["name"] = "My Table!" });
+        string tableName = saved["name"]!.GetValue<string>();
+        Assert.True(saved["saved"]!.GetValue<bool>());
+        Assert.Equal("My Table_", tableName);
+        Assert.Contains(saved["tables"]!.AsArray(), node => node?.GetValue<string>() == tableName);
+        Assert.True(File.Exists(Path.Combine(dataDir.StoragePath, "tables", tableName + ".json")));
+
+        OkData("watch.clear");
+        JsonObject loaded = OkData("tables.load", new JsonObject { ["name"] = tableName });
+        Assert.True(loaded["loaded"]!.GetValue<bool>());
+        JsonArray watches = loaded["watches"]!.AsArray();
+        Assert.Single(watches);
+        Assert.Equal(targetHex, watches[0]!["address"]!.GetValue<string>());
+        Assert.Equal("333", watches[0]!["value"]!.GetValue<string>());
+
+        JsonObject listed = OkData("tables.list");
+        Assert.Single(listed["tables"]!.AsArray());
+        Assert.Equal(tableName, listed["tables"]!.AsArray()[0]!.GetValue<string>());
+
+        JsonObject deleted = OkData("tables.delete", new JsonObject { ["name"] = tableName });
+        Assert.True(deleted["deleted"]!.GetValue<bool>());
+        Assert.Empty(deleted["tables"]!.AsArray());
+        OkData("watch.clear");
+    }
+
+    [Fact]
+    public void Snapshots_SaveListDiffDelete_Workflow()
+    {
+        using var dataDir = new TempDataDir();
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        using var fixture = new FixtureProcess();
+
+        long target = fixture.BaseAddress + U32Offset;
+        string targetHex = $"0x{target:X}";
+        string initialText = InitialU32.ToString(CultureInfo.InvariantCulture);
+        const uint changedValue = InitialU32 + 7;
+        string changedText = changedValue.ToString(CultureInfo.InvariantCulture);
+
+        JsonObject scan = OkData("scanner.scan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["valueType"] = "U32",
+            ["value"] = initialText,
+            ["maxResults"] = 1000,
+        });
+        string sessionId = scan["sessionId"]!.GetValue<string>();
+
+        JsonObject savedBefore = OkData("scanner.snapshot.save", new JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["label"] = "before",
+        });
+        string snapBefore = savedBefore["snapshot"]!["id"]!.GetValue<string>();
+        Assert.True(savedBefore["saved"]!.GetValue<bool>());
+        Assert.Equal("before", savedBefore["snapshot"]!["label"]!.GetValue<string>());
+
+        ProcessSession.Open(fixture.Pid).WriteMemory(target, BitConverter.GetBytes(changedValue));
+
+        JsonObject savedAfter = OkData("scanner.snapshot.save", new JsonObject
+        {
+            ["sessionId"] = sessionId,
+            ["label"] = "after",
+        });
+        string snapAfter = savedAfter["snapshot"]!["id"]!.GetValue<string>();
+
+        JsonObject listed = OkData("scanner.snapshot.list");
+        Assert.Contains(listed["snapshots"]!.AsArray(), node => node?["id"]?.GetValue<string>() == snapBefore);
+        Assert.Contains(listed["snapshots"]!.AsArray(), node => node?["id"]?.GetValue<string>() == snapAfter);
+
+        JsonObject diff = OkData("scanner.snapshot.diff", new JsonObject
+        {
+            ["a"] = snapBefore,
+            ["b"] = snapAfter,
+        });
+        Assert.True(diff["changedCount"]!.GetValue<int>() >= 1);
+        Assert.Contains(
+            diff["changed"]!.AsArray(),
+            node =>
+                node?["address"]?.GetValue<string>() == targetHex &&
+                node?["oldValue"]?.GetValue<string>() == initialText &&
+                node?["newValue"]?.GetValue<string>() == changedText);
+
+        JsonObject deleted = OkData("scanner.snapshot.delete", new JsonObject { ["id"] = snapBefore });
+        Assert.True(deleted["deleted"]!.GetValue<bool>());
+        JsonObject listedAfter = OkData("scanner.snapshot.list");
+        Assert.DoesNotContain(listedAfter["snapshots"]!.AsArray(), node => node?["id"]?.GetValue<string>() == snapBefore);
+        OkData("scanner.release", new JsonObject { ["sessionId"] = sessionId });
+    }
+
+    [Fact]
+    public void PointerScan_FindsFixturePointerChain()
+    {
+        BridgeRuntime.SetRouter(BackendHandlers.CreateRouter());
+        using var fixture = new FixtureProcess();
+        long target = fixture.BaseAddress + U32Offset;
+
+        JsonObject result = OkData("scanner.pointerScan", new JsonObject
+        {
+            ["pid"] = fixture.Pid,
+            ["targetAddress"] = $"0x{target:X}",
+            ["maxDepth"] = 2,
+            ["maxResults"] = 100,
+        });
+
+        Assert.True(result["chainCount"]!.GetValue<int>() >= 2);
+        Assert.Equal($"0x{target:X}", result["targetAddress"]!.GetValue<string>());
+        string p1 = $"0x{fixture.BaseAddress + PointerOneOffset:X}";
+        string p2 = $"0x{fixture.BaseAddress + PointerTwoOffset:X}";
+        Assert.Contains(
+            result["chains"]!.AsArray(),
+            node =>
+                node?["depth"]?.GetValue<int>() == 2 &&
+                node?["addresses"]?.AsArray().Count >= 2 &&
+                node["addresses"]!.AsArray()[0]?.GetValue<string>() == p2 &&
+                node["addresses"]!.AsArray()[1]?.GetValue<string>() == p1);
+    }
+
+    private static uint ReadU32(int pid, long address)
+    {
+        var buffer = new byte[4];
+        ProcessSession.Open(pid).ReadMemory(address, buffer);
+        return BitConverter.ToUInt32(buffer);
+    }
+
+    private sealed class TempDataDir : IDisposable
+    {
+        private readonly string? _previous;
+
+        public string StoragePath { get; }
+
+        public TempDataDir()
+        {
+            _previous = Environment.GetEnvironmentVariable("GAMEBENCH_DATA_DIR");
+            StoragePath = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "gamebench-backend-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(StoragePath);
+            Environment.SetEnvironmentVariable("GAMEBENCH_DATA_DIR", StoragePath);
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable("GAMEBENCH_DATA_DIR", _previous);
+            try
+            {
+                Directory.Delete(StoragePath, recursive: true);
+            }
+            catch
+            {
+                // best effort cleanup
+            }
+        }
     }
 
     private static JsonObject OkData(string method, JsonObject? parameters = null)

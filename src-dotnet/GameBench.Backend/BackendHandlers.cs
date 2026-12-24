@@ -9,6 +9,7 @@ public static class BackendHandlers
 {
     private static readonly object TickerLock = new();
     private static readonly ScannerService Scanner = new();
+    private static readonly WatchService Watch = new();
     private static Timer? _ticker;
     private static long _tickCount;
 
@@ -35,6 +36,7 @@ public static class BackendHandlers
             .On("demo.stopTicker", static _ => StopTicker());
 
         ScannerHandlers.Register(router, Scanner);
+        WatchHandlers.Register(router, Watch);
         return router;
     }
 
